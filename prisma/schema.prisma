@@ -1,0 +1,48 @@
+// Prisma schema: https://www.prisma.io/docs/orm/prisma-schema
+//
+// Conventions:
+// - Models are PascalCase singular; tables and columns are snake_case (@@map / @map).
+// - Primary keys are UUIDv7 (time-ordered, so they index and paginate well).
+// - Timestamps are timestamptz with millisecond precision.
+// - After editing: `npm run db:migrate -- --name <change>` (creates + applies a migration).
+
+generator client {
+  provider               = "prisma-client"
+  output                 = "../src/generated/prisma"
+  runtime                = "nodejs"
+  moduleFormat           = "esm"
+  generatedFileExtension = "ts"
+  importFileExtension    = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+/// Staff-side lifecycle (F02): created PENDING_SETUP, ACTIVE once a password is set.
+enum UserStatus {
+  PENDING_SETUP
+  ACTIVE
+  DISABLED
+
+  @@map("user_status")
+}
+
+/// Staff-side identity, global (one person can work at two businesses).
+/// The platform admin is the only user the seed creates (F00).
+model User {
+  id              String     @id @default(uuid(7)) @db.Uuid
+  /// Stored lowercased.
+  email           String     @unique
+  /// Null until the user completes account setup.
+  passwordHash    String?    @map("password_hash")
+  name            String
+  /// Only the seed sets this; there is no API to create or promote platform admins.
+  isPlatformAdmin Boolean    @default(false) @map("is_platform_admin")
+  status          UserStatus @default(PENDING_SETUP)
+  emailVerifiedAt DateTime?  @map("email_verified_at") @db.Timestamptz(3)
+  createdAt       DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("user")
+}
