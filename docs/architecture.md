@@ -44,6 +44,7 @@ backend/
 │   │   │   └── api-exception.filter.ts # global filter: the error envelope
 │   │   ├── money/money.ts       # Paise, paiseSchema, formatInr()
 │   │   ├── security/password-policy.ts # passwordSchema (F02 policy)
+│   │   ├── security/one-time-token.ts  # generateOneTimeToken(): 32 random bytes + the SHA-256 stored in its place
 │   │   ├── time/time.ts         # utcInstantSchema, parseUtc(), rangesOverlap(), DISPLAY_TIMEZONE, formatForEmail()
 │   │   ├── mail/
 │   │   │   ├── mail.module.ts   # SharedMailModule: @nestjs/mail transport, templates, default from
@@ -60,6 +61,8 @@ backend/
 │       │   ├── app.controller.ts      # Sample controller (GET /)
 │       │   ├── app.service.ts         # Sample service
 │       │   └── app.controller.spec.ts
+│       ├── auth/                # AuthModule (F02): global JWT guard, sign-in, account setup, magic link, reset, /me; social/ = Google/Microsoft (v2)
+│       │   └── repositories/    # users, customer accounts, setup/magic-link tokens, PrismaRefreshTokenStore
 │       ├── email/               # EmailModule: mails/, EmailService, EmailProcessor, dev routes
 │       ├── health/              # GET /health, GET /ready (@nestjs/terminus)
 │       ├── logger/
@@ -156,17 +159,17 @@ sequenceDiagram
     E-->>C: 200 OK, "Hello World!"
 ```
 
-| #   | Stage                  | Purpose                                                           | In this project today                                                                                  |
-| --- | ---------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| 1   | HTTP adapter (Express) | Parses the raw request                                            | Default Express adapter                                                                                |
-| 2   | Middleware             | Cross-cutting request work (CORS, request IDs, logging)           | `requestContextMiddleware` (request id + `RequestContext`, first); `helmet`; pino-http request logging |
-| 3   | Guards                 | Authentication / authorization / rate limiting                    | `ThrottlerGuard` (global, 429)                                                                         |
-| 4   | Interceptors (before)  | Wrap the handler: timing, caching, transforming                   | Observe instrumentation traces the request                                                             |
-| 5   | Pipes                  | Validate and transform `@Body`, `@Param`, `@Query`                | `StandardSchemaValidationPipe` (global, Zod)                                                           |
-| 6   | Route handler          | Controller method selected by `@Controller` + `@Get`/`@Post` path | `AppController.getHello()` on `GET /`                                                                  |
-| 7   | Service / providers    | Business logic, injected via DI                                   | `AppService.getHello()`                                                                                |
-| 8   | Interceptors (after)   | Map or wrap the handler's result                                  | None registered                                                                                        |
-| 9   | Exception filters      | Turn thrown errors into HTTP responses                            | `ApiExceptionFilter` (global, `APP_FILTER`); `HealthCheckFilter` on the probes                         |
+| #   | Stage                  | Purpose                                                           | In this project today                                                                                                                                                                     |
+| --- | ---------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | HTTP adapter (Express) | Parses the raw request                                            | Default Express adapter                                                                                                                                                                   |
+| 2   | Middleware             | Cross-cutting request work (CORS, request IDs, logging)           | `requestContextMiddleware` (request id + `RequestContext`, first); `helmet`; pino-http request logging                                                                                    |
+| 3   | Guards                 | Authentication / authorization / rate limiting                    | `AuthenticationGuard` (global, 401 without a valid bearer token unless `@Public()`), then `ThrottlerGuard` (global, 429); `AccountKindGuard` on `@StaffOnly()` / `@CustomerOnly()` routes |
+| 4   | Interceptors (before)  | Wrap the handler: timing, caching, transforming                   | Observe instrumentation traces the request                                                                                                                                                |
+| 5   | Pipes                  | Validate and transform `@Body`, `@Param`, `@Query`                | `StandardSchemaValidationPipe` (global, Zod)                                                                                                                                              |
+| 6   | Route handler          | Controller method selected by `@Controller` + `@Get`/`@Post` path | `AppController.getHello()` on `GET /`                                                                                                                                                     |
+| 7   | Service / providers    | Business logic, injected via DI                                   | `AppService.getHello()`                                                                                                                                                                   |
+| 8   | Interceptors (after)   | Map or wrap the handler's result                                  | None registered                                                                                                                                                                           |
+| 9   | Exception filters      | Turn thrown errors into HTTP responses                            | `ApiExceptionFilter` (global, `APP_FILTER`); `HealthCheckFilter` on the probes                                                                                                            |
 
 ### Error handling
 
@@ -252,6 +255,18 @@ It is served everywhere except production. Set `SWAGGER_ENABLED=true` or `false`
 
 Both are excluded from rate limiting, request logs and Observe traces. On `SIGTERM`, `/ready` answers `503 {"status":"shutting_down"}` for `SHUTDOWN_GRACE_MS` so the load balancer stops sending traffic, then Nest closes Redis and exits. Add a check for each new hard dependency (e.g. the database) to `HealthController.ready()`, with its indicator in that dependency's shared module.
 
+### Authentication (F02)
+
+`AuthModule` configures `@nestjs/authentication` with HS256 access tokens (`JWT_SECRET`, `ACCESS_TOKEN_TTL`, issuer `slotwise`, audience `slotwise-api`) and rotating refresh tokens stored in PostgreSQL (`PrismaRefreshTokenStore`, checked by the package's own store contract suite).
+
+- **Every route requires a bearer token** (global guard). `@Public()` opens a route or controller; health, the sample route, dev email routes and `/auth/*` are public.
+- **Two identities:** staff-side `User` (platform admin, Owner, Manager, Receptionist, Staff; never self-registers) and `CustomerAccount`. The token's `kind` claim says which table `sub` is in; `JwtAuth.validate()` loads the row **on every request** (a disabled user is locked out at once) and sets `RequestContext.actor`. Roles are never in the token.
+- **Tokens:** sign-in answers `{ accessToken, tokenType, expiresIn }`; the refresh token travels only in the `sw_refresh` cookie (httpOnly, `SameSite=Strict`, path `/auth`, `Secure` in production). `POST /auth/refresh` rotates it; a reused one revokes its whole family (401). Every access token carries a `sid` claim (one per sign-in, kept across refreshes, stored as `refresh_token_family.session_id`); `JwtAuth` rejects it once that family is revoked or expired, so logout, password reset/change and reuse detection end access tokens **immediately**, not at `ACCESS_TOKEN_TTL`. Tokens without `sid` are refused (the client's next refresh adds one to an older family).
+- **Emailed links** (account setup 72 h, staff reset 30 min, magic link 15 min, customer reset 30 min) are 32 random bytes; only the SHA-256 is stored, spending one is a single conditional `UPDATE … WHERE used_at IS NULL`, and a dead link is `410 LINK_EXPIRED`. Links point at `APP_URL`.
+- **No enumeration:** wrong email, wrong password, pending and disabled users get the same `401 INVALID_CREDENTIALS` after the same hash work (`PasswordHasher.verify()` against a dummy hash); magic-link and forgot-password always answer `202`.
+- **Social sign-in (F02 v2):** customers only, Google and Microsoft (personal accounts), in `src/modules/auth/social/`. The package's `OidcService` does the protocol (PKCE, `state` bound to the browser by the `__Host-oidc_tx` cookie, nonce, ID-token checks); our `OidcProfileCapture` resolver hands the verified profile back before the package would create a server-side session, and `SocialSignInService` applies the account rules and issues our usual tokens (`sw_refresh`), never a token in a URL. Identities live in `customer_identity`, matched by `(provider, subject)`; logins in progress, their context and link intents live in Redis. SlotWise has no sessions: `NoSessionStore` satisfies the package's production storage check and fails loudly if anything tries to create one. A provider is on only when all its settings are set (Google: id + secret; Microsoft: id + secret + tenant). Request logs redact `code`, `state` and `intent` (`redactUrl()`). See [F02 v2](./features/F02-authentication.md#v2--social-sign-in-for-customers-google-microsoft).
+- Read the user with `@CurrentUser()` in controllers, or `RequestContext.actor()` anywhere. Tests: override `PasswordHasher` with `new PasswordHasher({ logN: 10 })` (see `test/support/auth-app.ts`).
+
 ### Rate limiting
 
 `RateLimitModule` registers `ThrottlerGuard` globally: by default **100 requests per minute per client IP, per route**. Counts are stored in Redis through `@nestjs-redis/throttler-storage`, so every instance shares one budget. Over the limit, the response is `429` with `Retry-After` (seconds).
@@ -259,10 +274,11 @@ Both are excluded from rate limiting, request logs and Observe traces. On `SIGTE
 - `@SkipThrottle()` opts a controller or route out. `@Throttle({ default: { limit: 5, ttl: 60_000 } })` tightens one route.
 - **Fails open:** if Redis errors, the request is allowed and the error logged (`FailOpenThrottlerStorage`), so a Redis outage doesn't take the API down. `/ready` reports Redis down at the same time.
 - Behind a load balancer, set `TRUST_PROXY` (hop count) or every client shares the proxy's IP.
+- `AuthModule` is imported **before** `RateLimitModule`, so authentication runs first. Sign-in, magic-link and password-reset routes are also limited to `AUTH_THROTTLE_LIMIT` (5) per minute per IP (`@Throttle`) **and** per email (`AuthRateLimiter`, Redis, fails open).
 
 ### CORS
 
-The web app (`APP_URL`) runs on another origin than the API (another port in dev, another subdomain in production). `configureApp()` enables CORS for **that origin only**, with credentials. Other origins get no CORS headers, so browsers keep their pages from reading responses. Allowed request headers: `Authorization`, `Content-Type`, `X-Request-Id`; exposed: `X-Request-Id`, `Retry-After`; preflights cached 10 min.
+The web app (`APP_URL`) runs on another origin than the API (another port in dev, another subdomain in production). `configureApp()` enables CORS for **that origin only**, with credentials, so the browser sends the httpOnly `sw_refresh` cookie on `fetch(…, { credentials: 'include' })` to `/auth/refresh` and `/auth/logout`. Other origins get no CORS headers, so browsers keep their pages from reading responses. Allowed request headers: `Authorization`, `Content-Type`, `X-Request-Id`; exposed: `X-Request-Id`, `Retry-After`; preflights cached 10 min. The cookie's `SameSite=Strict` still requires the web app and the API to be **same-site** (e.g. `app.slotwise.in` + `api.slotwise.in`, or `localhost` on two ports).
 
 ### Security headers
 
@@ -365,18 +381,20 @@ Prisma 7 with the `pg` driver adapter: queries run through node-postgres (one po
 
 ### Where to add things
 
-| Need                           | Put it in                                                                                             |
-| ------------------------------ | ----------------------------------------------------------------------------------------------------- |
-| New endpoints                  | A feature module in `src/modules/<feature>/`, imported into `AppModule`                               |
-| Request validation             | A Standard Schema (e.g. Zod) with `@Body({ schema })` / `@Param('id', { schema })`                    |
-| Configuration / env validation | `@nestjs/config`                                                                                      |
-| Database                       | `@nestjs/typeorm` or `@nestjs/drizzle` in its own module                                              |
-| Rate limiting tweaks           | `@SkipThrottle()` / `@Throttle()` on the route; global limits via `THROTTLE_*` env                    |
-| Send an email                  | `EmailService.enqueue()`; new emails: template + `Mailable` + `MAILS` entry (see Email)               |
-| Background job                 | `BullModule.registerQueue()` + a `@Processor` in the feature module (see Background jobs)             |
-| Database table                 | Model in `prisma/schema.prisma` → `npm run db:migrate -- --name …` → repository in the feature module |
-| Third-party integration        | A shared module in `src/shared/<integration>/` that owns and exports the client + a health indicator  |
-| API docs for an endpoint       | `@ApiTags`, `@ApiOperation`, `@ApiOkResponse`/`@ApiResponse` from `@nestjs/swagger` on the controller |
+| Need                           | Put it in                                                                                                                                                |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| New endpoints                  | A feature module in `src/modules/<feature>/`, imported into `AppModule`                                                                                  |
+| Request validation             | A Standard Schema (e.g. Zod) with `@Body({ schema })` / `@Param('id', { schema })`                                                                       |
+| Authentication                 | Already global (`AuthModule`): every route needs a bearer token; `@Public()` opens one, `@StaffOnly()` / `@CustomerOnly()` restrict by account type      |
+| Create a staff user            | Insert `User` (`PENDING_SETUP`, no password), then `AccountSetupService.createSetupLink(userId, tx)` in the same transaction; email the URL after commit |
+| Configuration / env validation | `@nestjs/config`                                                                                                                                         |
+| Database                       | `@nestjs/typeorm` or `@nestjs/drizzle` in its own module                                                                                                 |
+| Rate limiting tweaks           | `@SkipThrottle()` / `@Throttle()` on the route; global limits via `THROTTLE_*` env                                                                       |
+| Send an email                  | `EmailService.enqueue()`; new emails: template + `Mailable` + `MAILS` entry (see Email)                                                                  |
+| Background job                 | `BullModule.registerQueue()` + a `@Processor` in the feature module (see Background jobs)                                                                |
+| Database table                 | Model in `prisma/schema.prisma` → `npm run db:migrate -- --name …` → repository in the feature module                                                    |
+| Third-party integration        | A shared module in `src/shared/<integration>/` that owns and exports the client + a health indicator                                                     |
+| API docs for an endpoint       | `@ApiTags`, `@ApiOperation`, `@ApiOkResponse`/`@ApiResponse` from `@nestjs/swagger` on the controller                                                    |
 
 ## Configuration
 
@@ -394,30 +412,40 @@ To add a variable: add it to `envSchema` (with `.default()` or `.optional()`), t
 
 ### Variables
 
-| Variable                  | Used by                                                     | Default                                                                       |
-| ------------------------- | ----------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `PORT`                    | `main.ts`                                                   | `3000`                                                                        |
-| `NODE_ENV`                | `ObserveModule` — telemetry is on only when `production`    | unset (telemetry off)                                                         |
-| `OBSERVE_APP_KEY`         | `ObserveModule`                                             | placeholder                                                                   |
-| `OBSERVE_APP_SECRET`      | `ObserveModule`                                             | placeholder                                                                   |
-| `LOG_LEVEL`               | pino logger (`LoggingModule`)                               | `info` in production, `debug` otherwise                                       |
-| `SWAGGER_ENABLED`         | `main.ts` — serve Swagger UI at `/docs`                     | on unless `NODE_ENV=production`                                               |
-| `REDIS_URL`               | `SharedRedisModule`, `SharedQueueModule`                    | `redis://localhost:6379/2`                                                    |
-| `QUEUE_PREFIX`            | `SharedQueueModule` — Redis key prefix for BullMQ           | `bull`                                                                        |
-| `MAIL_TRANSPORT`          | `SharedMailModule` — `smtp`, `log` or `file`                | `smtp`                                                                        |
-| `SMTP_URL`                | `SharedMailModule` — SMTP server                            | `smtp://localhost:1025` (Mailpit)                                             |
-| `SMTP_STARTTLS`           | `SharedMailModule` — `required` / `opportunistic` / `never` | `required`, `opportunistic` on localhost                                      |
-| `MAIL_FROM`               | `SharedMailModule` — default sender                         | `Backend <no-reply@example.com>`                                              |
-| `DATABASE_URL`            | `PrismaService`, Prisma CLI — PostgreSQL connection string  | docker Postgres `localhost:5433/slotwise-poc-dev`; **required in production** |
-| `DATABASE_POOL_MAX`       | `PrismaService` — max pool connections per process          | `10`                                                                          |
-| `APP_URL`                 | CORS — web app base URL, the only CORS origin               | `http://localhost:5173`                                                       |
-| `PLATFORM_ADMIN_EMAIL`    | Seed only (`npm run db:seed`) — the platform admin's email  | unset (the seed refuses to run)                                               |
-| `PLATFORM_ADMIN_PASSWORD` | Seed only — 10+ characters, not a breached password         | unset (the seed refuses to run)                                               |
-| `PLATFORM_ADMIN_NAME`     | Seed only — display name                                    | `Platform Admin`                                                              |
-| `THROTTLE_TTL_MS`         | `RateLimitModule` — window length                           | `60000`                                                                       |
-| `THROTTLE_LIMIT`          | `RateLimitModule` — requests per window per IP per route    | `100`                                                                         |
-| `TRUST_PROXY`             | `configureApp()` — proxy hop count for the client IP        | unset (don't trust `X-Forwarded-For`)                                         |
-| `SHUTDOWN_GRACE_MS`       | `HealthModule` — `/ready` answers 503 this long on SIGTERM  | `2000`                                                                        |
+| Variable                  | Used by                                                                                             | Default                                                                          |
+| ------------------------- | --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `PORT`                    | `main.ts`                                                                                           | `3000`                                                                           |
+| `NODE_ENV`                | `ObserveModule` — telemetry is on only when `production`                                            | unset (telemetry off)                                                            |
+| `OBSERVE_APP_KEY`         | `ObserveModule`                                                                                     | placeholder                                                                      |
+| `OBSERVE_APP_SECRET`      | `ObserveModule`                                                                                     | placeholder                                                                      |
+| `LOG_LEVEL`               | pino logger (`LoggingModule`)                                                                       | `info` in production, `debug` otherwise                                          |
+| `SWAGGER_ENABLED`         | `main.ts` — serve Swagger UI at `/docs`                                                             | on unless `NODE_ENV=production`                                                  |
+| `REDIS_URL`               | `SharedRedisModule`, `SharedQueueModule`                                                            | `redis://localhost:6379/2`                                                       |
+| `QUEUE_PREFIX`            | `SharedQueueModule` — Redis key prefix for BullMQ                                                   | `bull`                                                                           |
+| `MAIL_TRANSPORT`          | `SharedMailModule` — `smtp`, `log` or `file`                                                        | `smtp`                                                                           |
+| `SMTP_URL`                | `SharedMailModule` — SMTP server                                                                    | `smtp://localhost:1025` (Mailpit)                                                |
+| `SMTP_STARTTLS`           | `SharedMailModule` — `required` / `opportunistic` / `never`                                         | `required`, `opportunistic` on localhost                                         |
+| `MAIL_FROM`               | `SharedMailModule` — default sender                                                                 | `Backend <no-reply@example.com>`                                                 |
+| `DATABASE_URL`            | `PrismaService`, Prisma CLI — PostgreSQL connection string                                          | docker Postgres `localhost:5433/slotwise-poc-dev`; **required in production**    |
+| `DATABASE_POOL_MAX`       | `PrismaService` — max pool connections per process                                                  | `10`                                                                             |
+| `JWT_SECRET`              | `AuthModule` — HS256 key for access tokens, 32+ bytes                                               | public dev-only value; **required in production**                                |
+| `ACCESS_TOKEN_TTL`        | `AuthModule` — access-token lifetime                                                                | `15m`                                                                            |
+| `REFRESH_TOKEN_TTL`       | `AuthModule` — one refresh token's lifetime (families: 90 d)                                        | `30d`                                                                            |
+| `AUTH_THROTTLE_LIMIT`     | `AuthModule` — sign-in / magic-link / reset attempts per minute, per IP and per email               | `5`                                                                              |
+| `APP_URL`                 | `AuthModule`, CORS — web app base URL: emailed links, social sign-in landings, the only CORS origin | `http://localhost:5173`                                                          |
+| `API_URL`                 | `AuthModule` — public API base URL; social sign-in callback URLs                                    | `http://localhost:3000`                                                          |
+| `GOOGLE_CLIENT_ID`        | `AuthModule` — Google sign-in for customers (with the secret)                                       | unset (Google off)                                                               |
+| `GOOGLE_CLIENT_SECRET`    | `AuthModule` — its secret                                                                           | unset                                                                            |
+| `MICROSOFT_CLIENT_ID`     | `AuthModule` — Microsoft sign-in for customers (with the secret)                                    | unset (Microsoft off)                                                            |
+| `MICROSOFT_CLIENT_SECRET` | `AuthModule` — its secret                                                                           | unset                                                                            |
+| `MICROSOFT_TENANT_ID`     | `AuthModule` — Entra tenant GUID; Microsoft is on only with client id + secret + tenant             | unset (Microsoft off); personal accounts: `9188040d-6c67-4c5b-b112-36a304b66dad` |
+| `PLATFORM_ADMIN_EMAIL`    | Seed only (`npm run db:seed`) — the platform admin's email                                          | unset (the seed refuses to run)                                                  |
+| `PLATFORM_ADMIN_PASSWORD` | Seed only — 10+ characters, not a breached password                                                 | unset (the seed refuses to run)                                                  |
+| `PLATFORM_ADMIN_NAME`     | Seed only — display name                                                                            | `Platform Admin`                                                                 |
+| `THROTTLE_TTL_MS`         | `RateLimitModule` — window length                                                                   | `60000`                                                                          |
+| `THROTTLE_LIMIT`          | `RateLimitModule` — requests per window per IP per route                                            | `100`                                                                            |
+| `TRUST_PROXY`             | `configureApp()` — proxy hop count for the client IP                                                | unset (don't trust `X-Forwarded-For`)                                            |
+| `SHUTDOWN_GRACE_MS`       | `HealthModule` — `/ready` answers 503 this long on SIGTERM                                          | `2000`                                                                           |
 
 `npm start`, `start:dev` and `start:debug` load `.env` with `--env-file .env`. `npm run start:prod` (`node dist/main`) does **not**, so in production the variables must come from the real environment.
 

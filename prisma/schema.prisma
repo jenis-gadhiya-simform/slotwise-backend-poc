@@ -44,5 +44,142 @@ model User {
   createdAt       DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt       DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
 
+  accountSetupTokens AccountSetupToken[]
+
   @@map("user")
+}
+
+/// What an AccountSetupToken is for (F02).
+enum AccountTokenPurpose {
+  /// First password of a new staff-side user (created by F01 / F04). 72 h.
+  SETUP
+  /// Forgotten password. 30 min.
+  RESET
+
+  @@map("account_token_purpose")
+}
+
+/// Single-use set-password link for staff-side users. Only the SHA-256 of
+/// the token is stored; the raw token exists only in the email.
+model AccountSetupToken {
+  id        String              @id @default(uuid(7)) @db.Uuid
+  userId    String              @map("user_id") @db.Uuid
+  purpose   AccountTokenPurpose
+  tokenHash String              @unique @map("token_hash")
+  expiresAt DateTime            @map("expires_at") @db.Timestamptz(3)
+  usedAt    DateTime?           @map("used_at") @db.Timestamptz(3)
+  createdAt DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose])
+  @@map("account_setup_token")
+}
+
+/// Customer identity, global across businesses (per-business profile: F08).
+model CustomerAccount {
+  id              String    @id @default(uuid(7)) @db.Uuid
+  /// Stored lowercased.
+  email           String    @unique
+  /// Null = magic-link only.
+  passwordHash    String?   @map("password_hash")
+  emailVerifiedAt DateTime? @map("email_verified_at") @db.Timestamptz(3)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  magicLinkTokens MagicLinkToken[]
+  identities      CustomerIdentity[]
+
+  @@map("customer_account")
+}
+
+/// External sign-in providers a customer can link (F02 v2).
+enum IdentityProvider {
+  GOOGLE
+  MICROSOFT
+}
+
+/// A Google / Microsoft identity linked to a customer account (F02 v2).
+/// Global like CustomerAccount (no tenant_id). Matched by (provider, subject)
+/// only, never by email. Provider tokens are not stored.
+model CustomerIdentity {
+  id         String           @id @default(uuid(7)) @db.Uuid
+  accountId  String           @map("account_id") @db.Uuid
+  provider   IdentityProvider
+  /// The provider's stable `sub` claim.
+  subject    String
+  /// As the provider reported it when linked (lowercased); informational only.
+  email      String?
+  createdAt  DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  lastUsedAt DateTime?        @map("last_used_at") @db.Timestamptz(3)
+
+  account CustomerAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, subject])
+  @@unique([accountId, provider])
+  @@map("customer_identity")
+}
+
+/// What a MagicLinkToken is for (F02).
+enum MagicLinkPurpose {
+  /// Passwordless sign-in. 15 min.
+  LOGIN
+  /// Customer forgot their password. 30 min.
+  RESET
+
+  @@map("magic_link_purpose")
+}
+
+/// Single-use emailed link for customers. Only the SHA-256 is stored.
+model MagicLinkToken {
+  id        String           @id @default(uuid(7)) @db.Uuid
+  accountId String           @map("account_id") @db.Uuid
+  purpose   MagicLinkPurpose @default(LOGIN)
+  tokenHash String           @unique @map("token_hash")
+  expiresAt DateTime         @map("expires_at") @db.Timestamptz(3)
+  usedAt    DateTime?        @map("used_at") @db.Timestamptz(3)
+  createdAt DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  account CustomerAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([accountId, purpose])
+  @@map("magic_link_token")
+}
+
+/// Refresh-token families for @nestjs/authentication's TokenService. Ids are
+/// the package's opaque strings (not UUIDs); `userId` is a User or a
+/// CustomerAccount id, so it has no foreign key.
+model RefreshTokenFamily {
+  id        String    @id
+  /// Null only for a family revoked before any of its tokens was saved.
+  userId    String?   @map("user_id")
+  /// The `sid` claim of every access token this family mints. `JwtAuth`
+  /// rejects an access token whose family is revoked or gone, so sign-out
+  /// takes effect at once instead of when the access token expires.
+  sessionId String?   @unique @map("session_id") @db.Uuid
+  expiresAt DateTime? @map("expires_at") @db.Timestamptz(3)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  tokens RefreshToken[]
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("refresh_token_family")
+}
+
+/// One refresh token, stored as its SHA-256 (`id`). Single use.
+model RefreshToken {
+  id        String    @id
+  familyId  String    @map("family_id")
+  userId    String    @map("user_id")
+  claims    Json?
+  createdAt DateTime  @map("created_at") @db.Timestamptz(3)
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(3)
+
+  family RefreshTokenFamily @relation(fields: [familyId], references: [id], onDelete: Cascade)
+
+  @@index([familyId])
+  @@map("refresh_token")
 }

@@ -10,8 +10,23 @@ export type NodeEnv = (typeof NodeEnv)[keyof typeof NodeEnv];
 const port = z.coerce.number().int().min(1).max(65_535);
 const positiveInt = z.coerce.number().int().positive();
 const nonNegativeInt = z.coerce.number().int().nonnegative();
+/** A lifetime like `15m`, `12h`, `30d` (the format @nestjs/authentication takes). */
+export type DurationString = `${number}${'s' | 'm' | 'h' | 'd'}`;
+const duration = z
+  .string()
+  .regex(/^\d+[smhd]$/, 'A duration like 30s, 15m, 12h or 30d')
+  .transform((value) => value as DurationString);
 const urlWithProtocol = (...protocols: string[]) =>
   z.url({ protocol: new RegExp(`^(${protocols.join('|')})$`) });
+
+/**
+ * Social sign-in settings that only work together (F02 v2): a provider is
+ * enabled when all of its group are set, and a partly set group is an error.
+ */
+const OAUTH_PROVIDER_GROUPS = [
+  ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'],
+  ['MICROSOFT_CLIENT_ID', 'MICROSOFT_CLIENT_SECRET', 'MICROSOFT_TENANT_ID'],
+] as const;
 
 /**
  * Every environment variable the app reads, validated once at startup.
@@ -59,8 +74,40 @@ export const envSchema = z.object({
   DATABASE_URL: urlWithProtocol('postgresql', 'postgres').optional(),
   DATABASE_POOL_MAX: positiveInt.max(100).default(10),
 
-  // Base URL of the web app: the only origin CORS allows.
+  // Authentication (F02). JWT_SECRET signs access tokens (HS256, 32+ bytes:
+  // `openssl rand -base64 32`); required in production.
+  JWT_SECRET: z
+    .string()
+    .refine(
+      (value) => Buffer.byteLength(value) >= 32,
+      'Must be at least 32 bytes (openssl rand -base64 32)',
+    )
+    .optional(),
+  ACCESS_TOKEN_TTL: duration.default('15m'),
+  REFRESH_TOKEN_TTL: duration.default('30d'),
+  // Max sign-in / magic-link / password-reset attempts per minute, per IP and per email.
+  AUTH_THROTTLE_LIMIT: positiveInt.default(5),
+  // Base URL of the web app; emailed links (account setup, magic link, reset) point here.
   APP_URL: urlWithProtocol('http', 'https').default('http://localhost:5173'),
+  // Public base URL of this API: social sign-in callbacks registered with
+  // Google / Microsoft are `${API_URL}/auth/customer/oidc/<provider>/callback`.
+  API_URL: urlWithProtocol('http', 'https').default('http://localhost:3000'),
+
+  // Customer social sign-in (F02 v2). A provider is enabled only when all of
+  // its settings are set (Google: id + secret; Microsoft: id + secret + tenant).
+  GOOGLE_CLIENT_ID: z.string().optional(),
+  GOOGLE_CLIENT_SECRET: z.string().optional(),
+  MICROSOFT_CLIENT_ID: z.string().optional(),
+  MICROSOFT_CLIENT_SECRET: z.string().optional(),
+  // Entra tenant GUID, no default: personal Microsoft accounts are
+  // 9188040d-6c67-4c5b-b112-36a304b66dad, one organisation is its own GUID.
+  MICROSOFT_TENANT_ID: z
+    .string()
+    .regex(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+      'A tenant id (GUID), not a domain or common/consumers',
+    )
+    .optional(),
 
   // Platform admin, read only by the seed (`npm run db:seed`). In production
   // they come from the secret manager for the deploy step, not the app.
@@ -77,6 +124,9 @@ export const envSchema = z.object({
 const LOCAL_DATABASE_URL =
   'postgresql://postgres:postgres@localhost:5433/slotwise-poc-dev';
 
+/** Outside production only: a fixed, public secret so tokens survive restarts. */
+const DEV_JWT_SECRET = 'dev-only-insecure-jwt-secret-do-not-use-in-production';
+
 /** Cross-field rules and environment-dependent defaults. */
 const appEnvSchema = envSchema
   .superRefine((value, ctx) => {
@@ -87,10 +137,29 @@ const appEnvSchema = envSchema
         message: 'Required in production',
       });
     }
+    if (value.NODE_ENV === NodeEnv.PRODUCTION && !value.JWT_SECRET) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['JWT_SECRET'],
+        message: 'Required in production',
+      });
+    }
+    for (const group of OAUTH_PROVIDER_GROUPS) {
+      const set = group.filter((key) => value[key] !== undefined);
+      if (set.length === 0 || set.length === group.length) continue;
+      for (const key of group.filter((key) => value[key] === undefined)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [key],
+          message: `Required when ${set.join(' / ')} is set`,
+        });
+      }
+    }
   })
   .transform((value) => ({
     ...value,
     DATABASE_URL: value.DATABASE_URL ?? LOCAL_DATABASE_URL,
+    JWT_SECRET: value.JWT_SECRET ?? DEV_JWT_SECRET,
   }));
 
 export type Env = z.output<typeof appEnvSchema>;

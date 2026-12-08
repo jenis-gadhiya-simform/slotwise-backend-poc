@@ -1,5 +1,7 @@
 import { parseEnv } from './env.js';
 
+const PROD_SECRET = 'x'.repeat(32);
+
 describe('parseEnv', () => {
   it('applies defaults for an empty environment', () => {
     expect(parseEnv({})).toMatchObject({
@@ -95,6 +97,7 @@ describe('parseEnv', () => {
       parseEnv({
         NODE_ENV: 'production',
         DATABASE_URL: 'postgresql://app:secret@db.internal:5432/slotwise',
+        JWT_SECRET: PROD_SECRET,
       }).DATABASE_URL,
     ).toBe('postgresql://app:secret@db.internal:5432/slotwise');
   });
@@ -105,8 +108,76 @@ describe('parseEnv', () => {
     );
   });
 
-  it('validates APP_URL', () => {
-    expect(parseEnv({}).APP_URL).toBe('http://localhost:5173');
+  it('requires a JWT_SECRET of 32+ bytes in production, defaults it elsewhere', () => {
+    const production = {
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgresql://app:secret@db.internal:5432/slotwise',
+    };
+    expect(() => parseEnv(production)).toThrow(
+      /Required in production[\s\S]*JWT_SECRET/,
+    );
+    expect(() => parseEnv({ ...production, JWT_SECRET: 'short' })).toThrow(
+      /32 bytes[\s\S]*JWT_SECRET/,
+    );
+    expect(
+      parseEnv({ ...production, JWT_SECRET: PROD_SECRET }).JWT_SECRET,
+    ).toBe(PROD_SECRET);
+    expect(Buffer.byteLength(parseEnv({}).JWT_SECRET)).toBeGreaterThanOrEqual(
+      32,
+    );
+  });
+
+  it('validates token lifetimes and APP_URL', () => {
+    expect(parseEnv({}).ACCESS_TOKEN_TTL).toBe('15m');
+    expect(() => parseEnv({ ACCESS_TOKEN_TTL: '15 minutes' })).toThrow(
+      /ACCESS_TOKEN_TTL/,
+    );
     expect(() => parseEnv({ APP_URL: 'ftp://x' })).toThrow(/APP_URL/);
+  });
+
+  it('leaves social sign-in off by default, with no Microsoft tenant', () => {
+    const env = parseEnv({});
+    expect(env.API_URL).toBe('http://localhost:3000');
+    expect(env.GOOGLE_CLIENT_ID).toBeUndefined();
+    expect(env.MICROSOFT_CLIENT_ID).toBeUndefined();
+    expect(env.MICROSOFT_TENANT_ID).toBeUndefined();
+  });
+
+  it('requires the Google client id and secret together', () => {
+    expect(() => parseEnv({ GOOGLE_CLIENT_ID: 'id' })).toThrow(
+      /GOOGLE_CLIENT_SECRET/,
+    );
+    expect(
+      parseEnv({ GOOGLE_CLIENT_ID: 'id', GOOGLE_CLIENT_SECRET: 'secret' }),
+    ).toMatchObject({ GOOGLE_CLIENT_ID: 'id' });
+  });
+
+  it('requires the Microsoft client id, secret and tenant together', () => {
+    const tenant = '9188040d-6c67-4c5b-b112-36a304b66dad';
+    // Id and secret without a tenant: the tenant is reported missing.
+    expect(() =>
+      parseEnv({ MICROSOFT_CLIENT_ID: 'id', MICROSOFT_CLIENT_SECRET: 's' }),
+    ).toThrow(/MICROSOFT_TENANT_ID/);
+    // A tenant alone: both client settings are reported missing.
+    expect(() => parseEnv({ MICROSOFT_TENANT_ID: tenant })).toThrow(
+      /MICROSOFT_CLIENT_ID[\s\S]*MICROSOFT_CLIENT_SECRET/,
+    );
+    expect(
+      parseEnv({
+        MICROSOFT_CLIENT_ID: 'id',
+        MICROSOFT_CLIENT_SECRET: 's',
+        MICROSOFT_TENANT_ID: tenant,
+      }),
+    ).toMatchObject({ MICROSOFT_TENANT_ID: tenant });
+  });
+
+  it('rejects a Microsoft tenant that is not a GUID', () => {
+    expect(() =>
+      parseEnv({
+        MICROSOFT_CLIENT_ID: 'id',
+        MICROSOFT_CLIENT_SECRET: 's',
+        MICROSOFT_TENANT_ID: 'common',
+      }),
+    ).toThrow(/MICROSOFT_TENANT_ID/);
   });
 });

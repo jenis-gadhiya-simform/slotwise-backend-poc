@@ -8,6 +8,7 @@ import { DatabaseModule } from '../../shared/database/database.module.js';
 import { SharedMailModule } from '../../shared/mail/mail.module.js';
 import { SharedQueueModule } from '../../shared/queue/queue.module.js';
 import { SharedRedisModule } from '../../shared/redis/redis.module.js';
+import { AuthModule } from '../auth/auth.module.js';
 import { EmailModule } from '../email/email.module.js';
 import { HealthModule } from '../health/health.module.js';
 import { LoggingModule } from '../logger/logger.module.js';
@@ -32,6 +33,8 @@ import { env, isProduction } from '../../config/env.js';
     SharedQueueModule,
     SharedMailModule,
     HealthModule,
+    // Before RateLimitModule: authentication runs first, then the throttler.
+    AuthModule,
     RateLimitModule,
     EmailModule,
   ],

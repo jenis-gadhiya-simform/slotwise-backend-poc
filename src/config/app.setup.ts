@@ -30,9 +30,10 @@ export function configureApp(app: NestExpressApplication): void {
   app.use(requestContextMiddleware);
 
   // The web app (APP_URL) is another origin (another port in dev, another
-  // subdomain in production): let it call the API with credentials.
-  // No other origin gets CORS headers, so browsers block every other site's
-  // pages from reading responses. Preflights are answered here, before guards run.
+  // subdomain in production): let it call the API with credentials, so the
+  // httpOnly `sw_refresh` cookie reaches /auth/refresh. No other origin gets
+  // CORS headers, so browsers block every other site's pages from reading
+  // responses. Preflights are answered here, before guards run.
   app.enableCors(corsOptions());
 
   // Security headers (CSP, HSTS, X-Content-Type-Options, …); also removes X-Powered-By.
