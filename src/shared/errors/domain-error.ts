@@ -41,6 +41,21 @@ export const ErrorCode = {
   IdentityInUse: 'IDENTITY_IN_USE',
   /** The account already has a different account of this provider linked: unlink it first. */
   ProviderAlreadyLinked: 'PROVIDER_ALREADY_LINKED',
+  // F01 tenancy
+  /** Another business already uses this slug. */
+  SlugTaken: 'SLUG_TAKEN',
+  /** The business is suspended: staff API 403 (public pages answer 404). */
+  TenantSuspended: 'TENANT_SUSPENDED',
+  /** The signed-in user has no active membership in the requested business. */
+  NotAMember: 'NOT_A_MEMBER',
+  /** The user belongs to several businesses: send `X-Tenant-Id`. */
+  TenantRequired: 'TENANT_REQUIRED',
+  /** A platform admin's email can't be a business Owner (422). */
+  OwnerIsPlatformAdmin: 'OWNER_IS_PLATFORM_ADMIN',
+  /** The owner email belongs to a disabled user (422). */
+  OwnerDisabled: 'OWNER_DISABLED',
+  /** The Owner already set a password: use ownership transfer (F03) instead (409). */
+  OwnerAlreadyActive: 'OWNER_ALREADY_ACTIVE',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];

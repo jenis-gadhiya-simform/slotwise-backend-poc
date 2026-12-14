@@ -1,6 +1,11 @@
 import { Injectable } from '@nestjs/common';
-import { type Prisma, UserStatus } from '../../../generated/prisma/client.js';
+import {
+  MembershipStatus,
+  type Prisma,
+  UserStatus,
+} from '../../../generated/prisma/client.js';
 import { PrismaService } from '../../../shared/database/prisma.service.js';
+import { TenantPrismaService } from '../../../shared/database/tenant-prisma.service.js';
 import type { StaffPrincipal } from '../auth.types.js';
 import { AccountKind } from '../../../shared/context/request-context.js';
 
@@ -25,7 +30,10 @@ function toPrincipal(row: {
 /** Staff-side `User` rows. The password hash leaves this class only for verification. */
 @Injectable()
 export class UsersRepository {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly tenantPrisma: TenantPrismaService,
+  ) {}
 
   /** For sign-in: the user, its status and hash, or null. */
   async findCredentials(email: string) {
@@ -86,5 +94,54 @@ export class UsersRepository {
       data: { passwordHash },
       select: { id: true },
     });
+  }
+
+  /** For flows that add a staff user to a business (F01, F04). */
+  async findByEmail(email: string, db: Db = this.prisma) {
+    return db.user.findUnique({
+      where: { email },
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        status: true,
+        isPlatformAdmin: true,
+      },
+    });
+  }
+
+  /** A new staff user who sets their own password later (account setup). */
+  async createPending(
+    data: { email: string; name: string },
+    db: Db = this.prisma,
+  ) {
+    return db.user.create({
+      data: {
+        email: data.email,
+        name: data.name,
+        status: UserStatus.PENDING_SETUP,
+      },
+      select: { id: true, email: true, name: true, status: true },
+    });
+  }
+
+  async setStatus(id: string, status: UserStatus, db: Db = this.prisma) {
+    await db.user.update({
+      where: { id },
+      data: { status },
+      select: { id: true },
+    });
+  }
+
+  /** The business the user was most recently added to (for the set-password page). */
+  async findLatestBusinessName(userId: string): Promise<string | null> {
+    const membership = await this.tenantPrisma.runAsUser(userId, (tx) =>
+      tx.membership.findFirst({
+        where: { userId, status: MembershipStatus.ACTIVE },
+        orderBy: { createdAt: 'desc' },
+        select: { tenant: { select: { name: true } } },
+      }),
+    );
+    return membership?.tenant.name ?? null;
   }
 }

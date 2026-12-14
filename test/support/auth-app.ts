@@ -4,14 +4,20 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { RedisToken } from '@nestjs-redis/client';
 import type { RedisClientType } from 'redis';
-import type { PrismaService } from '../../src/shared/database/prisma.service.js';
+import type {
+  AdminPrismaService,
+  PrismaService,
+} from '../../src/shared/database/prisma.service.js';
 
 /** Cheap hashing for tests: the default cost is ~0.3 s and 128 MiB per hash. */
 export const testHasher = new PasswordHasher({ logN: 10 });
 
 export interface TestApp {
   app: NestExpressApplication;
+  /** App role: row-level security applies. */
   prisma: PrismaService;
+  /** BYPASSRLS: for test setup and cleanup across tenants. */
+  admin: AdminPrismaService;
   mails: InMemoryMailTransport;
 }
 
@@ -26,7 +32,7 @@ export interface TestApp {
 export async function createTestApp(): Promise<TestApp> {
   const { AppModule } = await import('../../src/modules/app/app.module.js');
   const { configureApp } = await import('../../src/config/app.setup.js');
-  const { PrismaService } =
+  const { AdminPrismaService, PrismaService } =
     await import('../../src/shared/database/prisma.service.js');
 
   const mails = new InMemoryMailTransport();
@@ -46,18 +52,22 @@ export async function createTestApp(): Promise<TestApp> {
   return {
     app,
     prisma: app.get(PrismaService),
+    admin: app.get(AdminPrismaService),
     mails,
   };
 }
 
-/** Empties every app table (keeps the schema and migration history). */
-export async function resetDatabase(prisma: PrismaService) {
-  const rows = await prisma.$queryRaw<{ tablename: string }[]>`
+/**
+ * Empties every app table (keeps the schema and migration history). Runs as
+ * the admin role: the app role can't see tenant rows without a tenant.
+ */
+export async function resetDatabase(admin: AdminPrismaService) {
+  const rows = await admin.$queryRaw<{ tablename: string }[]>`
     SELECT tablename FROM pg_tables
     WHERE schemaname = 'public' AND tablename <> '_prisma_migrations'`;
   if (rows.length === 0) return;
   const tables = rows.map(({ tablename }) => `"${tablename}"`).join(', ');
-  await prisma.$executeRawUnsafe(`TRUNCATE ${tables} CASCADE`);
+  await admin.$executeRawUnsafe(`TRUNCATE ${tables} CASCADE`);
 }
 
 /** An ACTIVE staff user with a password. */

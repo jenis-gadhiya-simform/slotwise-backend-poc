@@ -11,6 +11,7 @@ import { AuthController } from './auth.controller.js';
 import { CustomerAuthService } from './customer-auth.service.js';
 import { JwtAuth } from './jwt-auth.provider.js';
 import { MeController } from './me.controller.js';
+import { PlatformAdminGuard } from './platform-admin.guard.js';
 import { PasswordResetService } from './password-reset.service.js';
 import { AccountSetupTokensRepository } from './repositories/account-setup-tokens.repository.js';
 import { CustomerAccountsRepository } from './repositories/customer-accounts.repository.js';
@@ -84,11 +85,13 @@ export const TOKEN_AUDIENCE = 'slotwise-api';
     CustomerAuthService,
     PasswordResetService,
     AccountKindGuard,
+    PlatformAdminGuard,
   ],
   exports: [
     AccountSetupService,
     AuthTokensService,
     AccountKindGuard,
+    PlatformAdminGuard,
     UsersRepository,
   ],
 })

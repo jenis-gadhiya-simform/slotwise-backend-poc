@@ -16,6 +16,9 @@ const duration = z
   .string()
   .regex(/^\d+[smhd]$/, 'A duration like 30s, 15m, 12h or 30d')
   .transform((value) => value as DurationString);
+const sqlIdentifier = z
+  .string()
+  .regex(/^[a-z_][a-z0-9_]{0,62}$/, 'A lowercase SQL identifier');
 const urlWithProtocol = (...protocols: string[]) =>
   z.url({ protocol: new RegExp(`^(${protocols.join('|')})$`) });
 
@@ -73,6 +76,11 @@ export const envSchema = z.object({
   // PostgreSQL (Prisma). Local default = docker compose Postgres; required in production.
   DATABASE_URL: urlWithProtocol('postgresql', 'postgres').optional(),
   DATABASE_POOL_MAX: positiveInt.max(100).default(10),
+  // Roles the app switches to on connect (F01 row-level security). The login
+  // user in DATABASE_URL must be a member of both (the migration grants them
+  // to the migrating user).
+  DATABASE_APP_ROLE: sqlIdentifier.default('slotwise_app'),
+  DATABASE_ADMIN_ROLE: sqlIdentifier.default('slotwise_admin'),
 
   // Authentication (F02). JWT_SECRET signs access tokens (HS256, 32+ bytes:
   // `openssl rand -base64 32`); required in production.

@@ -18,6 +18,16 @@ import type { StaffPrincipal } from './auth.types.js';
 import { AccountSetupTokensRepository } from './repositories/account-setup-tokens.repository.js';
 import { UsersRepository } from './repositories/users.repository.js';
 
+/**
+ * Which email a flow that adds a staff user sends after commit (F01, F04):
+ * a set-password link for a new or still-pending user, or "you've been
+ * added" for one who already has a password.
+ */
+export const InviteEmailKind = {
+  WELCOME: 'welcome',
+  ADDED: 'added',
+} as const;
+
 /** A freshly created set-password link. The raw token exists only here and in the email. */
 export interface SetupLink {
   url: string;
@@ -66,11 +76,16 @@ export class AccountSetupService {
     return { url: appLink(LINK_PATHS.accountSetup, { token }), expiresAt };
   }
 
+  /** Invalidates every open setup and reset link of the user. */
+  async revokeLinks(userId: string, tx?: Prisma.TransactionClient) {
+    await this.tokens.revokeOpen(userId, undefined, new Date(), tx);
+  }
+
   /** What the set-password page shows before the user types anything; 410 if the link is dead. */
   async describe(token: string) {
     const user = await this.findPendingUser(token);
-    // Businesses arrive with tenancy (F01), which fills in the name.
-    return { email: user.email, name: user.name, businessName: null };
+    const businessName = await this.users.findLatestBusinessName(user.id);
+    return { email: user.email, name: user.name, businessName };
   }
 
   /** Sets the password, activates the user and spends the link. */

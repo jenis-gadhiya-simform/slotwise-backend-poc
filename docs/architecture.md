@@ -36,7 +36,8 @@ backend/
 │   │   │   └── request-context.middleware.ts # opens it per request, sets X-Request-Id
 │   │   ├── database/
 │   │   │   ├── database.module.ts  # DatabaseModule (@Global)
-│   │   │   ├── prisma.service.ts   # PrismaService: one pg pool, TimeZone=UTC
+│   │   │   ├── prisma.service.ts   # PrismaService (role slotwise_app) + AdminPrismaService (slotwise_admin, BYPASSRLS): pg pools, TimeZone=UTC
+│   │   │   ├── tenant-prisma.service.ts # TenantPrismaService: transactions with app.tenant_id / app.user_id set (RLS)
 │   │   │   ├── database.health.ts  # SELECT 1 check for /ready
 │   │   │   └── prisma-errors.ts    # isPrismaError(), isExclusionViolation(), isSerializationFailure()
 │   │   ├── errors/
@@ -61,6 +62,7 @@ backend/
 │       │   ├── app.controller.ts      # Sample controller (GET /)
 │       │   ├── app.service.ts         # Sample service
 │       │   └── app.controller.spec.ts
+│       ├── audit/               # AuditModule (global): AuditService.record(tx, …) — F09 table only
 │       ├── auth/                # AuthModule (F02): global JWT guard, sign-in, account setup, magic link, reset, /me; social/ = Google/Microsoft (v2)
 │       │   └── repositories/    # users, customer accounts, setup/magic-link tokens, PrismaRefreshTokenStore
 │       ├── email/               # EmailModule: mails/, EmailService, EmailProcessor, dev routes
@@ -68,6 +70,8 @@ backend/
 │       ├── logger/
 │       │   └── logger.module.ts # LoggingModule (nestjs-pino)
 │       ├── rate-limit/          # RateLimitModule: global ThrottlerGuard, Redis storage
+│       ├── tenancy/             # TenancyModule (F01): /admin/tenants, /tenants/current, /public/:slug, TenantGuard
+│       │   └── repositories/    # tenants, memberships (exported for tenant features)
 │       └── <feature>/
 │           ├── <feature>.module.ts
 │           ├── <feature>.controller.ts
@@ -278,7 +282,7 @@ Both are excluded from rate limiting, request logs and Observe traces. On `SIGTE
 
 ### CORS
 
-The web app (`APP_URL`) runs on another origin than the API (another port in dev, another subdomain in production). `configureApp()` enables CORS for **that origin only**, with credentials, so the browser sends the httpOnly `sw_refresh` cookie on `fetch(…, { credentials: 'include' })` to `/auth/refresh` and `/auth/logout`. Other origins get no CORS headers, so browsers keep their pages from reading responses. Allowed request headers: `Authorization`, `Content-Type`, `X-Request-Id`; exposed: `X-Request-Id`, `Retry-After`; preflights cached 10 min. The cookie's `SameSite=Strict` still requires the web app and the API to be **same-site** (e.g. `app.slotwise.in` + `api.slotwise.in`, or `localhost` on two ports).
+The web app (`APP_URL`) runs on another origin than the API (another port in dev, another subdomain in production). `configureApp()` enables CORS for **that origin only**, with credentials, so the browser sends the httpOnly `sw_refresh` cookie on `fetch(…, { credentials: 'include' })` to `/auth/refresh` and `/auth/logout`. Other origins get no CORS headers, so browsers keep their pages from reading responses. Allowed request headers: `Authorization`, `Content-Type`, `X-Tenant-Id`, `X-Request-Id`; exposed: `X-Request-Id`, `Retry-After`; preflights cached 10 min. The cookie's `SameSite=Strict` still requires the web app and the API to be **same-site** (e.g. `app.slotwise.in` + `api.slotwise.in`, or `localhost` on two ports).
 
 ### Security headers
 
@@ -363,7 +367,7 @@ sequenceDiagram
 
 Prisma 7 with the `pg` driver adapter: queries run through node-postgres (one pool per process, size `DATABASE_POOL_MAX`), so NestJS Observe traces them like any `pg` query. The client is generated into `src/generated/prisma` (`npm run db:generate`, also run on `npm install` and before `npm run build`).
 
-- **`DatabaseModule`** (`src/shared/database/`, global) provides `PrismaService`. Startup fails fast with `Database unreachable at host/db: ECONNREFUSED` if Postgres is down. The pool closes on shutdown. `/ready` checks `SELECT 1`.
+- **`DatabaseModule`** (`src/shared/database/`, global) provides `PrismaService` (app role, RLS applies), `TenantPrismaService` (tenant-scoped transactions) and `AdminPrismaService` (BYPASSRLS, admin/job code only); see Multi-tenancy below. Startup fails fast with `Database unreachable at host/db: ECONNREFUSED` if Postgres is down. The pool closes on shutdown. `/ready` checks `SELECT 1`.
 - **Schema conventions** (`prisma/schema.prisma`): PascalCase singular models mapped to snake_case tables/columns, UUIDv7 primary keys (time-ordered: good index locality and keyset pagination), `timestamptz(3)` timestamps.
 - **Layering** for a feature module that uses the database (`src/modules/<feature>/`):
 
@@ -379,6 +383,28 @@ Prisma 7 with the `pg` driver adapter: queries run through node-postgres (one po
 - **Pagination:** keyset (cursor) on the UUIDv7 id: `?limit=20&cursor=<nextCursor>`. Stable and fast at any depth, unlike `OFFSET`.
 - **Side effects after a write** (e.g. queuing an email) run after the insert commits and never fail the request. For a guarantee that they happen exactly when the row commits, use a transactional outbox.
 
+### Multi-tenancy and row-level security (F01)
+
+Many businesses share one database. Every business-owned table has `tenant_id uuid not null` (FK to `tenant`), composite indexes start with `tenant_id`, and isolation has two layers:
+
+1. **Application:** tenant repositories take `tenantId` first and always filter by it; lookups by id are `where: { id, tenantId }`, so a foreign id is a 404, never a 403.
+2. **Database:** PostgreSQL row-level security. Policies compare `tenant_id` with `app_current_tenant_id()` (= `app.tenant_id`, unset → matches nothing).
+
+| Database role    | Used by                                                      | RLS                    | How                                                              |
+| ---------------- | ------------------------------------------------------------ | ---------------------- | ---------------------------------------------------------------- |
+| login user       | Prisma CLI: migrations, Studio                               | owner                  | `DATABASE_URL` as is                                             |
+| `slotwise_app`   | the app (`PrismaService`)                                    | applies                | `-c role=slotwise_app` on every connection (`DATABASE_APP_ROLE`) |
+| `slotwise_admin` | `/admin/*` and cross-tenant jobs only (`AdminPrismaService`) | bypassed (`BYPASSRLS`) | `-c role=slotwise_admin` (`DATABASE_ADMIN_ROLE`), pool of 3      |
+
+- `TenantPrismaService.run(tenantId, (tx) => …)` opens a transaction and runs `set_config('app.tenant_id', tenantId, true)` (transaction-local, so pooled connections never leak a tenant). `runInCurrent()` takes the tenant from `RequestContext`; `runAsUser(userId)` sets `app.user_id` to list a user's own memberships (policy `own_memberships`). Outside these, the app role sees **zero** tenant rows.
+- **`TenantGuard`** (`@TenantScoped(...roles)`) resolves the business for staff requests: `X-Tenant-Id` picks one of the user's active memberships (or the only one), suspended → 403 `TENANT_SUSPENDED`, not a member → 403 `NOT_A_MEMBER`, several and no header → 400 `TENANT_REQUIRED`; then `RequestContext.setActor({ tenantId, role })`.
+- Public pages take the business from the path (`/public/:slug`); a suspended business is a 404 there.
+- The `tenant` table itself has no `tenant_id` and no RLS (it is the public profile); `audit_log` is RLS'd and append-only for the app role (`INSERT`, `SELECT`).
+- **A new tenant table** needs, in its migration: `ALTER TABLE … ENABLE ROW LEVEL SECURITY` and `CREATE POLICY tenant_isolation ON … USING (tenant_id = app_current_tenant_id()) WITH CHECK (tenant_id = app_current_tenant_id())`. Grants come from default privileges.
+- In production the login user in `DATABASE_URL` must be a member of both roles (the migration grants them to the migrating user); creating `slotwise_admin` with `BYPASSRLS` needs a superuser once.
+
+**Audit log (F09 table).** `AuditService.record(tx, { tenantId, action, entityType, entityId, before, after })` inserts in the caller's transaction; actor, role, request id and IP come from `RequestContext`.
+
 ### Where to add things
 
 | Need                           | Put it in                                                                                                                                                |
@@ -386,6 +412,8 @@ Prisma 7 with the `pg` driver adapter: queries run through node-postgres (one po
 | New endpoints                  | A feature module in `src/modules/<feature>/`, imported into `AppModule`                                                                                  |
 | Request validation             | A Standard Schema (e.g. Zod) with `@Body({ schema })` / `@Param('id', { schema })`                                                                       |
 | Authentication                 | Already global (`AuthModule`): every route needs a bearer token; `@Public()` opens one, `@StaffOnly()` / `@CustomerOnly()` restrict by account type      |
+| Tenant-scoped endpoint         | `@TenantScoped()` (or `@TenantScoped('OWNER', 'MANAGER')`); data through `TenantPrismaService.runInCurrent()`; repository methods take `tenantId` first  |
+| New tenant table               | `tenant_id` + FK, indexes starting with it, and `ENABLE ROW LEVEL SECURITY` + `tenant_isolation` policy in the migration                                 |
 | Create a staff user            | Insert `User` (`PENDING_SETUP`, no password), then `AccountSetupService.createSetupLink(userId, tx)` in the same transaction; email the URL after commit |
 | Configuration / env validation | `@nestjs/config`                                                                                                                                         |
 | Database                       | `@nestjs/typeorm` or `@nestjs/drizzle` in its own module                                                                                                 |
@@ -428,6 +456,8 @@ To add a variable: add it to `envSchema` (with `.default()` or `.optional()`), t
 | `MAIL_FROM`               | `SharedMailModule` — default sender                                                                 | `Backend <no-reply@example.com>`                                                 |
 | `DATABASE_URL`            | `PrismaService`, Prisma CLI — PostgreSQL connection string                                          | docker Postgres `localhost:5433/slotwise-poc-dev`; **required in production**    |
 | `DATABASE_POOL_MAX`       | `PrismaService` — max pool connections per process                                                  | `10`                                                                             |
+| `DATABASE_APP_ROLE`       | `PrismaService` — role the app switches to (RLS applies)                                            | `slotwise_app`                                                                   |
+| `DATABASE_ADMIN_ROLE`     | `AdminPrismaService` — BYPASSRLS role, admin/job code only                                          | `slotwise_admin`                                                                 |
 | `JWT_SECRET`              | `AuthModule` — HS256 key for access tokens, 32+ bytes                                               | public dev-only value; **required in production**                                |
 | `ACCESS_TOKEN_TTL`        | `AuthModule` — access-token lifetime                                                                | `15m`                                                                            |
 | `REFRESH_TOKEN_TTL`       | `AuthModule` — one refresh token's lifetime (families: 90 d)                                        | `30d`                                                                            |

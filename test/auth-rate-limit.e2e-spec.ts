@@ -1,22 +1,22 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
-import type { PrismaService } from '../src/shared/database/prisma.service.js';
+import type { AdminPrismaService } from '../src/shared/database/prisma.service.js';
 import { createTestApp, resetDatabase } from './support/auth-app.js';
 
 // Requires `docker compose up -d`. Its own file: the limit is read from env at import.
 describe('Authentication rate limits (e2e)', () => {
   let app: NestExpressApplication;
-  let prisma: PrismaService;
+  let admin: AdminPrismaService;
   const LIMIT = 3;
 
   beforeAll(async () => {
     process.env.QUEUE_PREFIX = `e2e-auth-rl-${process.pid}`;
     process.env.AUTH_THROTTLE_LIMIT = String(LIMIT);
-    ({ app, prisma } = await createTestApp());
+    ({ app, admin } = await createTestApp());
   });
 
   afterAll(async () => {
-    await resetDatabase(prisma);
+    await resetDatabase(admin);
     await app.close();
   });
 

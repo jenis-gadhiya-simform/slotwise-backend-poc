@@ -45,6 +45,7 @@ model User {
   updatedAt       DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   accountSetupTokens AccountSetupToken[]
+  memberships        Membership[]
 
   @@map("user")
 }
@@ -182,4 +183,103 @@ model RefreshToken {
 
   @@index([familyId])
   @@map("refresh_token")
+}
+
+// ---------------------------------------------------------------------------
+// F01 Tenancy. Every business-owned table has `tenant_id` (FK to tenant),
+// composite indexes start with it, and PostgreSQL row-level security limits
+// the app role to the tenant in `app.tenant_id` (see the migration and
+// src/shared/database/tenant-prisma.service.ts).
+// ---------------------------------------------------------------------------
+
+enum TenantStatus {
+  ACTIVE
+  SUSPENDED
+
+  @@map("tenant_status")
+}
+
+/// A business. The root of tenancy: it has no tenant_id and no RLS; its
+/// fields are the public profile.
+model Tenant {
+  id                      String       @id @default(uuid(7)) @db.Uuid
+  /// Public booking URL: /b/glow-salon. Lowercase, ^[a-z0-9-]{3,40}$.
+  slug                    String       @unique
+  name                    String
+  /// E.164, +91…
+  phone                   String?
+  city                    String?
+  address                 String?
+  status                  TenantStatus @default(ACTIVE)
+  createdAt               DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt               DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  memberships  Membership[]
+
+  @@map("tenant")
+}
+
+/// Role inside one business (F03 / F04).
+enum MemberRole {
+  OWNER
+  MANAGER
+  RECEPTIONIST
+  STAFF
+
+  @@map("member_role")
+}
+
+enum MembershipStatus {
+  ACTIVE
+  REMOVED
+
+  @@map("membership_status")
+}
+
+/// A staff-side user's role in one business. RLS: visible in its tenant, and
+/// to its own user (so a user can list their businesses before choosing one).
+/// One ACTIVE OWNER per tenant (partial unique index in the migration).
+model Membership {
+  id        String           @id @default(uuid(7)) @db.Uuid
+  tenantId  String           @map("tenant_id") @db.Uuid
+  userId    String           @map("user_id") @db.Uuid
+  role      MemberRole
+  status    MembershipStatus @default(ACTIVE)
+  createdBy String?          @map("created_by") @db.Uuid
+  createdAt DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  user   User   @relation(fields: [userId], references: [id])
+
+  @@unique([tenantId, userId])
+  @@index([userId])
+  @@map("membership")
+}
+
+/// Who did what, when (F09). Written in the same transaction as the change.
+/// The app role may only INSERT and SELECT (append-only).
+model AuditLog {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  /// Null = platform-level event.
+  tenantId   String?  @map("tenant_id") @db.Uuid
+  /// USER | CUSTOMER | SYSTEM | PLATFORM_ADMIN | WEBHOOK
+  actorType  String   @map("actor_type")
+  actorId    String?  @map("actor_id") @db.Uuid
+  actorRole  String?  @map("actor_role")
+  /// tenant.created, membership.created, …
+  action     String
+  entityType String   @map("entity_type")
+  entityId   String   @map("entity_id") @db.Uuid
+  before     Json?
+  after      Json?
+  reason     String?
+  requestId  String?  @map("request_id")
+  ip         String?  @db.Inet
+  userAgent  String?  @map("user_agent")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, entityType, entityId, createdAt])
+  @@index([tenantId, createdAt])
+  @@map("audit_log")
 }

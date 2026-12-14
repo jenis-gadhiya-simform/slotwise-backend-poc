@@ -2,7 +2,10 @@ import type { InMemoryMailTransport } from '@nestjs/mail';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import type { AccountSetupService as AccountSetupServiceType } from '../src/modules/auth/account-setup.service.js';
-import type { PrismaService } from '../src/shared/database/prisma.service.js';
+import type {
+  AdminPrismaService,
+  PrismaService,
+} from '../src/shared/database/prisma.service.js';
 import {
   createActiveUser,
   createTestApp,
@@ -18,6 +21,7 @@ import {
 describe('Authentication (e2e)', () => {
   let app: NestExpressApplication;
   let prisma: PrismaService;
+  let admin: AdminPrismaService;
   let mails: InMemoryMailTransport;
   let accountSetup: AccountSetupServiceType;
   const http = () => request(app.getHttpServer());
@@ -29,19 +33,19 @@ describe('Authentication (e2e)', () => {
     process.env.QUEUE_PREFIX = `e2e-auth-${process.pid}`;
     // Rate limits have their own test file; keep them out of the way here.
     process.env.AUTH_THROTTLE_LIMIT = '1000';
-    ({ app, prisma, mails } = await createTestApp());
+    ({ app, prisma, admin, mails } = await createTestApp());
     const { AccountSetupService } =
       await import('../src/modules/auth/account-setup.service.js');
     accountSetup = app.get(AccountSetupService);
   });
 
   afterAll(async () => {
-    await resetDatabase(prisma);
+    await resetDatabase(admin);
     await app.close();
   });
 
   beforeEach(async () => {
-    await resetDatabase(prisma);
+    await resetDatabase(admin);
     mails.clear();
   });
 

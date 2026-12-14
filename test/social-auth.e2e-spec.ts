@@ -1,6 +1,9 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
-import type { PrismaService } from '../src/shared/database/prisma.service.js';
+import type {
+  AdminPrismaService,
+  PrismaService,
+} from '../src/shared/database/prisma.service.js';
 import {
   createActiveUser,
   createTestApp,
@@ -19,6 +22,7 @@ const TX_COOKIE = '__Host-oidc_tx';
 describe('Social sign-in (e2e)', () => {
   let app: NestExpressApplication;
   let prisma: PrismaService;
+  let admin: AdminPrismaService;
   const google = new FakeGoogle();
   const http = () => request(app.getHttpServer());
 
@@ -37,17 +41,17 @@ describe('Social sign-in (e2e)', () => {
     process.env.GOOGLE_CLIENT_ID = 'test-google-client';
     process.env.GOOGLE_CLIENT_SECRET = 'test-google-secret';
     google.install();
-    ({ app, prisma } = await createTestApp());
+    ({ app, prisma, admin } = await createTestApp());
   });
 
   afterAll(async () => {
     google.uninstall();
-    await resetDatabase(prisma);
+    await resetDatabase(admin);
     await app.close();
   });
 
   beforeEach(async () => {
-    await resetDatabase(prisma);
+    await resetDatabase(admin);
   });
 
   function setCookies(res: request.Response): string[] {

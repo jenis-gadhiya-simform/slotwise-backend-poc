@@ -12,7 +12,12 @@ function corsOptions() {
     origin: [new URL(env.APP_URL).origin],
     credentials: true,
     methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'],
-    allowedHeaders: ['Authorization', 'Content-Type', 'X-Request-Id'],
+    allowedHeaders: [
+      'Authorization',
+      'Content-Type',
+      'X-Tenant-Id',
+      'X-Request-Id',
+    ],
     // Readable by the web app's scripts, e.g. to show the id with an error.
     exposedHeaders: ['X-Request-Id', 'Retry-After'],
     // Browsers cache the preflight answer this long (seconds).
