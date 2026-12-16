@@ -37,6 +37,7 @@ import {
   SignInMethod,
 } from './auth.types.js';
 import { CustomerAuthService } from './customer-auth.service.js';
+import { UsersRepository } from './repositories/users.repository.js';
 import { AccountKind } from '../../shared/context/request-context.js';
 import { SocialSignInService } from './social/social-sign-in.service.js';
 import type { SocialProvider } from './social/social-providers.js';
@@ -49,6 +50,7 @@ export class MeController {
   constructor(
     private readonly customerAuth: CustomerAuthService,
     private readonly authTokens: AuthTokensService,
+    private readonly users: UsersRepository,
     private readonly social: SocialSignInService,
   ) {}
 
@@ -56,7 +58,7 @@ export class MeController {
   @ApiOperation({
     summary: 'The signed-in staff user or customer account',
     description:
-      'A customer also gets `identities`: the Google / Microsoft accounts linked to it (F02 v2).',
+      'A staff user also gets `memberships`: their role in each business they are an active member of (F04). A customer also gets `identities`: the Google / Microsoft accounts linked to it (F02 v2).',
   })
   @ApiOkResponse({
     schema: {
@@ -66,6 +68,16 @@ export class MeController {
         email: 'maya@glow.example',
         name: 'Maya Rao',
         isPlatformAdmin: false,
+        memberships: [
+          {
+            tenantId: '0193…',
+            tenantName: 'Glow Salon',
+            tenantSlug: 'glow-salon',
+            tenantStatus: 'ACTIVE',
+            role: 'STAFF',
+            staffId: '0193…',
+          },
+        ],
       },
     },
   })
@@ -73,7 +85,7 @@ export class MeController {
     if (user.kind === AccountKind.CUSTOMER) {
       return { ...user, identities: await this.social.providerNames(user.id) };
     }
-    return user;
+    return { ...user, memberships: await this.users.findMemberships(user.id) };
   }
 
   @Post('password')
