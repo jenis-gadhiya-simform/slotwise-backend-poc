@@ -36,7 +36,7 @@ export class TenantPrismaService {
     }, options);
   }
 
-  /** Like `run()`, for the tenant resolved for this request by `TenantGuard`. */
+  /** Like `run()`, for the tenant resolved for this request by `TenantResolver`. */
   runInCurrent<T>(
     fn: (tx: TenantTx) => Promise<T>,
     options?: TxOptions,
@@ -44,7 +44,7 @@ export class TenantPrismaService {
     const tenantId = RequestContext.actor()?.tenantId;
     if (!tenantId) {
       throw new Error(
-        'No tenant in RequestContext: is the route behind TenantGuard?',
+        'No tenant in RequestContext: is the route @TenantScoped()?',
       );
     }
     return this.run(tenantId, fn, options);

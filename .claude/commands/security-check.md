@@ -49,7 +49,7 @@ Run a security audit of the **whole SlotWise backend** (not only the current dif
 - Every business-owned table has `tenant_id`, RLS enabled and the `tenant_isolation` policy: compare `prisma/schema.prisma` models with `ENABLE ROW LEVEL SECURITY` / `CREATE POLICY` in `prisma/migrations/*/migration.sql`. A tenant table without RLS is High.
 - Tenant repositories take `tenantId` first and filter by it; services use `TenantPrismaService.run()` / `runInCurrent()`.
 - `AdminPrismaService` (BYPASSRLS) is used only under `/admin/*` and jobs: Grep its injections and list each use.
-- Platform-admin routes are guarded (`PlatformAdminGuard`).
+- Platform-admin routes are guarded (`@Roles(PLATFORM_ADMIN_ROLE)`).
 - Look for IDOR: handlers that load a record by `:id` without checking it belongs to the caller's tenant/account.
 
 ## 6. Input, output and injection
