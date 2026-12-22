@@ -5,8 +5,8 @@ import { defineConfig } from 'vitest/config';
 // never touch dev data. Both are emptied after the run.
 const TEST_DATABASE_URL =
   process.env.TEST_DATABASE_URL ??
-  'postgresql://postgres:postgres@localhost:5433/slotwise-poc-test';
-const TEST_REDIS_URL = process.env.TEST_REDIS_URL ?? 'redis://localhost:6379/3';
+  'postgresql://postgres:postgres@localhost:5433/slotwise-test';
+const TEST_REDIS_URL = process.env.TEST_REDIS_URL ?? 'redis://localhost:6379/1';
 
 export default defineConfig({
   resolve: { tsconfigPaths: true },

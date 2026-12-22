@@ -37,11 +37,11 @@ graph LR
 
 ## Phase 0 — Foundations (week 1)
 
-| Feature                                       | Deliverables                                                                                                                                           |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [F00](./features/F00-platform-foundations.md) | DB in `/ready`, error envelope, `RequestContext`, time & money utils, rename DBs to `slotwise-*`, seed script that creates **only the platform admin** |
+| Feature                                       | Deliverables                                                                                                                                                        |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [F00](./features/F00-platform-foundations.md) | DB in `/ready`, error envelope, `RequestContext`, time & money utils, rename DBs to `slotwise-*`, seed script that creates **only the platform admin**, CI pipeline |
 
-**Milestone:** clean clone → `docker compose up -d && npm run db:migrate && npm run db:seed && npm test` is green; the seed leaves exactly one user (the platform admin), who can log in.
+**Milestone:** clean clone → `docker compose up -d && npm run db:migrate && npm run db:seed && npm test` is green in CI; the seed leaves exactly one user (the platform admin), who can log in.
 
 ## Phase 1 — Core booking (weeks 2–5)
 
@@ -110,7 +110,7 @@ Outbox comes first in this phase because payments, notifications, caching and re
 - Unit tests beside the code; e2e for the acceptance criteria in the spec, including **at least one cross-tenant isolation test**.
 - New env vars added to `envSchema`, `.env.example` and `docs/architecture.md`.
 - `docs/architecture.md` updated when a module, guard, queue or shared integration is added.
-- `npm run lint`, typecheck, `npm test`, `npm run test:e2e` green.
+- `npm run lint`, typecheck, `npm test`, `npm run test:e2e` green in CI.
 
 ## Suggested branch / PR plan
 

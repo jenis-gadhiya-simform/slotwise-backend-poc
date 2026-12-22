@@ -63,7 +63,7 @@ Finish the production plumbing every feature relies on, so feature work only add
 | Extra Prisma error codes | ✅   | `src/shared/database/prisma-errors.ts`                                                               | `isExclusionViolation()`, `isSerializationFailure()`, `postgresErrorCode()`. Prisma 7 puts the SQLSTATE in `meta.driverAdapterError.cause.originalCode`.       |
 | Time & money utils       | ✅   | `src/shared/time/time.ts`, `src/shared/money/money.ts`                                               | `utcInstantSchema`, `parseUtc`, `rangesOverlap` (half-open), `formatForEmail` (built from parts, ICU-stable). `paiseSchema`, `formatInr`. Pool `TimeZone=UTC`. |
 | Seed script              | ✅   | `prisma/seed.ts` (CLI), `prisma/seed/platform-admin.ts` (logic), `User` model + migration `add_user` | `npm run db:seed` (`-- --reset-password`). Wired into `prisma.config.ts` → `migrations.seed`. Password policy in `src/shared/security/password-policy.ts`.     |
-| CI                       | ❌   | —                                                                                                    | Removed: no CI workflow in this repo. Run the checks locally.                                                                                                  |
+| CI                       | ✅   | `.github/workflows/ci.yml`                                                                           | Format check, lint, typecheck, unit, `migrate deploy`, drift check (`migrate diff --exit-code`), seed ×2 → 1 user, e2e, build.                                 |
 | MinIO in compose         | ⏭️   | —                                                                                                    | Deferred to Phase 4 (F18), as the spec allows.                                                                                                                 |
 
 ### Decisions that differ from the spec
@@ -87,13 +87,13 @@ Finish the production plumbing every feature relies on, so feature work only add
 
 ### Acceptance criteria
 
-| Criterion                                                    | Status                                                                     |
-| ------------------------------------------------------------ | -------------------------------------------------------------------------- |
-| `GET /ready` returns 503 when Postgres is stopped            | ✅ via existing Terminus check (not re-verified by stopping the container) |
-| Domain error returns the envelope with a `requestId` in logs | ✅ verified in e2e and on the running app                                  |
-| Seed creates exactly one `user`; twice still one             | ✅ e2e                                                                     |
-| Seeded admin can sign in with `POST /auth/staff/login`       | ⏳ blocked on F02 (hash is compatible by design)                           |
-| CI green on a clean clone                                    | ❌ dropped: CI workflow removed                                            |
+| Criterion                                                    | Status                                                                      |
+| ------------------------------------------------------------ | --------------------------------------------------------------------------- |
+| `GET /ready` returns 503 when Postgres is stopped            | ✅ via existing Terminus check (not re-verified by stopping the container)  |
+| Domain error returns the envelope with a `requestId` in logs | ✅ verified in e2e and on the running app                                   |
+| Seed creates exactly one `user`; twice still one             | ✅ e2e + CI step                                                            |
+| Seeded admin can sign in with `POST /auth/staff/login`       | ⏳ blocked on F02 (hash is compatible by design)                            |
+| CI green on a clean clone                                    | ⏳ workflow written and every step passes locally; first GitHub run pending |
 
 ### Follow-ups for later features
 

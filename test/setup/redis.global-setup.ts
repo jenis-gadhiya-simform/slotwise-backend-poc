@@ -11,7 +11,7 @@ export default async function setup(project: TestProject) {
   const db = url ? Number(new URL(url).pathname.slice(1) || 0) : 0;
   if (!url || !(db > 0)) {
     throw new Error(
-      `Refusing to use "${url}": e2e tests must use a Redis database other than 0 (e.g. redis://localhost:6379/3)`,
+      `Refusing to use "${url}": e2e tests must use a Redis database other than 0 (e.g. redis://localhost:6379/1)`,
     );
   }
 

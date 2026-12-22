@@ -20,7 +20,7 @@ export class TenantsService {
     private readonly audit: AuditService,
   ) {}
 
-  /** The business resolved by `TenantResolver` for this request. */
+  /** The business resolved by `TenantGuard` for this request. */
   async current(): Promise<TenantView> {
     const tenant = await this.tenants.findById(this.currentTenantId());
     if (!tenant) throw new NotFoundException('Business not found');

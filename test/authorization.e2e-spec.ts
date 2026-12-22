@@ -195,6 +195,11 @@ describe('Authorization (F03, e2e)', () => {
         call: (t) => as(t).get('/admin/tenants'),
         allowed: ['PLATFORM_ADMIN'],
       },
+      {
+        name: 'GET /admin/maintenance/schedules',
+        call: (t) => as(t).get('/admin/maintenance/schedules'),
+        allowed: ['PLATFORM_ADMIN'],
+      },
     ];
 
     it.each(endpoints)('$name', async ({ call, allowed }) => {

@@ -91,7 +91,7 @@ const staffMustBeBookable = () =>
 /**
  * Team members (F04): the Owner and Managers add Managers, Receptionists and
  * Staff, change their role, toggle their calendar and remove them. Runs
- * inside the business resolved by `TenantResolver` (RLS).
+ * inside the business resolved by `TenantGuard` (RLS).
  *
  * New people get a `PENDING_SETUP` user and a set-password link (F02); a
  * user who already works elsewhere is just added. Emails go out after

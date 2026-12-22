@@ -2,7 +2,7 @@ import { PasswordHasher } from '@nestjs/authentication';
 import type { SeedOutcome } from '../prisma/seed/platform-admin.js';
 import type { PrismaService as PrismaServiceType } from '../src/shared/database/prisma.service.js';
 
-// Runs against the e2e database (slotwise-poc-test). Requires `docker compose up -d`.
+// Runs against the e2e database (slotwise-test). Requires `docker compose up -d`.
 describe('Seed: platform admin (e2e)', () => {
   let prisma: PrismaServiceType;
   let seed: (

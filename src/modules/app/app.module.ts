@@ -15,6 +15,7 @@ import { CatalogModule } from '../catalog/catalog.module.js';
 import { EmailModule } from '../email/email.module.js';
 import { HealthModule } from '../health/health.module.js';
 import { LoggingModule } from '../logger/logger.module.js';
+import { MaintenanceModule } from '../maintenance/maintenance.module.js';
 import { RateLimitModule } from '../rate-limit/rate-limit.module.js';
 import { TeamModule } from '../team/team.module.js';
 import { TenancyModule } from '../tenancy/tenancy.module.js';
@@ -49,6 +50,7 @@ import { env, isProduction } from '../../config/env.js';
     TenancyModule,
     TeamModule,
     CatalogModule,
+    MaintenanceModule,
   ],
   controllers: [AppController],
   providers: [

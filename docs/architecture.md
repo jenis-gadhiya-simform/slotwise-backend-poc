@@ -62,9 +62,9 @@ backend/
 │       │   ├── app.controller.ts      # Sample controller (GET /)
 │       │   ├── app.service.ts         # Sample service
 │       │   └── app.controller.spec.ts
-│       ├── audit/               # AuditModule (global): AuditService.record(tx, …) — F09 table only
 │       ├── auth/                # AuthModule (F02): global JWT guard, sign-in, account setup, magic link, reset, /me; social/ = Google/Microsoft (v2)
 │       │   └── repositories/    # users, customer accounts, setup/magic-link tokens, PrismaRefreshTokenStore
+│       ├── audit/               # AuditModule (global): AuditService.record(tx, …) — F09 table only
 │       ├── email/               # EmailModule: mails/, EmailService, EmailProcessor, dev routes
 │       ├── health/              # GET /health, GET /ready (@nestjs/terminus)
 │       ├── logger/
@@ -77,14 +77,16 @@ backend/
 │       ├── team/                # TeamModule (F04): /members (add, list, change role/bookable, remove, resend setup), /staff, ownership transfer (F03)
 │       ├── catalog/             # CatalogModule (F05): /services, /holidays, /staff/:staffId/{services,working-hours,time-off}; working-hours.ts (UTC weekly windows: overlap, expansion)
 │       │   └── repositories/    # services (+ staff_service), working hours, time off, holidays (exported for F06)
+│       ├── maintenance/         # MaintenanceModule (F15): "maintenance" queue, nightly schedules (BullMQ job schedulers), worker, /admin/maintenance
 │       └── <feature>/
 │           ├── <feature>.module.ts
 │           ├── <feature>.controller.ts
 │           ├── <feature>.service.ts
 │           └── <feature>.*.spec.ts
 ├── test/
-│   ├── setup/                   # e2e global setup: test database + Redis db 3
+│   ├── setup/                   # e2e global setup: test database + Redis db 1
 │   └── *.e2e-spec.ts            # End-to-end tests against the full AppModule
+├── .github/workflows/ci.yml     # CI: format, lint, typecheck, unit, migrations, seed, e2e, build
 ├── docs/                        # Project documentation (this file)
 ├── prisma/
 │   ├── schema.prisma            # Data model
@@ -341,6 +343,16 @@ export class EmailsProcessor extends WorkerHost {
 - Override defaults per queue (`registerQueue({ name, defaultJobOptions })`) or per job (`add(name, data, opts)`).
 - Workers run inside the API process for now. To scale them separately later, start a second entry point that imports only the feature modules with processors.
 
+**Scheduled jobs (F15):** use a BullMQ **job scheduler**, not an in-process cron. `MaintenanceScheduler` calls `queue.upsertJobScheduler(id, { pattern, tz: DISPLAY_TIMEZONE }, { name, data })` at startup. The schedule lives in Redis: re-registering on every start updates it in place, and Redis creates exactly one job per tick however many instances run, so no lock is needed. The job then goes through the queue like any other (retries, backoff, retention), and its return value is stored on the job.
+
+| Job                          | Queue         | Schedule (IST)       | What it does                                                                                                                                                                                                                    |
+| ---------------------------- | ------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `purge-unverified-customers` | `maintenance` | daily 03:00 (21:30Z) | `UnverifiedAccountsCleanupService.purge()`: deletes customer accounts never verified, without password or linked provider, no magic link requested for `UNVERIFIED_ACCOUNT_RETENTION_DAYS`; batches of 500, at most 100 per run |
+
+- **To add a scheduled job:** add its name to `MaintenanceJob` and its cron pattern to `MAINTENANCE_SCHEDULES` (`maintenance.constants.ts`), then a `case` in `MaintenanceProcessor.process()` calling a service in the module that owns the data. A job that belongs to one feature (booking reminders, holds) gets its own queue in that feature's module instead.
+- **Platform admin:** `GET /admin/maintenance/schedules` (pattern, timezone, next run), `POST /admin/maintenance/jobs/:job/run` (run now, `202 { jobId }`), `GET /admin/maintenance/jobs/:jobId` (state, attempts, result, failure reason).
+- Processors open a `RequestContext` (`requestId: job-<id>`) so logs and errors carry an id.
+
 ### Email
 
 Emails use `@nestjs/mail` and are always sent through the BullMQ `emails` queue, so a slow or failing mail server never blocks a request and failures are retried.
@@ -421,7 +433,7 @@ Many businesses share one database. Every business-owned table has `tenant_id uu
 
 | Route(s)                                                                | Declared as                                                                         |
 | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `/admin/tenants/*`                                                      | `@Roles(PLATFORM_ADMIN_ROLE)`                                                       |
+| `/admin/tenants/*`, `/admin/maintenance/*`                              | `@Roles(PLATFORM_ADMIN_ROLE)`                                                       |
 | `GET /tenants/current`, `GET /members`, `GET /staff`                    | `@Roles(...ANY_MEMBER)`                                                             |
 | `PATCH /tenants/current`                                                | `@Roles(OWNER, MANAGER)`                                                            |
 | `POST/PATCH/DELETE /members…`, `resend-setup`                           | `@UsePolicy(MemberPolicy, 'manage')` + rank rule A8 in the service                  |
@@ -435,6 +447,20 @@ Many businesses share one database. Every business-owned table has `tenant_id uu
 
 **Audit log (F09 table).** `AuditService.record(tx, { tenantId, action, entityType, entityId, before, after })` inserts in the caller's transaction; actor, role, request id and IP come from `RequestContext`.
 
+**Seed: one platform admin.** `npm run db:seed` (`prisma/seed.ts`, also run by `npm run db:migrate:reset`) upserts exactly one `User`, the platform admin, from `PLATFORM_ADMIN_EMAIL` / `PLATFORM_ADMIN_PASSWORD` / `PLATFORM_ADMIN_NAME`: lowercased email, `isPlatformAdmin = true`, `ACTIVE`, password hashed with `@nestjs/authentication`'s `PasswordHasher` (the one F02's login verifies with). Re-running never duplicates it and keeps the password; `npm run db:seed -- --reset-password` re-hashes it from env. The password must pass the F02 policy and is never logged. In production the same command runs once as a deploy step with credentials from the secret manager (so `tsx` is a runtime dependency). There is no API to create or promote platform admins. Tenants, staff, services, customers and test/perf data are **never** seeded.
+
+**Migrations workflow**
+
+| Step                                                                                 | Command                                   |
+| ------------------------------------------------------------------------------------ | ----------------------------------------- |
+| Change `prisma/schema.prisma`, then create + apply a migration locally               | `npm run db:migrate -- --name add_orders` |
+| Create a migration without applying it (to edit the SQL first, e.g. a data backfill) | `npm run db:migrate:create -- --name …`   |
+| Apply pending migrations in staging/production (a release step, not at app boot)     | `npm run db:migrate:deploy`               |
+| Check for drift / pending migrations                                                 | `npm run db:migrate:status`               |
+| Browse data                                                                          | `npm run db:studio`                       |
+
+Migrations are committed and never edited once applied anywhere. For zero-downtime deploys, make changes backward-compatible (add a nullable column, deploy, backfill, then add constraints).
+
 ### Where to add things
 
 | Need                           | Put it in                                                                                                                                                |
@@ -443,7 +469,7 @@ Many businesses share one database. Every business-owned table has `tenant_id uu
 | Request validation             | A Standard Schema (e.g. Zod) with `@Body({ schema })` / `@Param('id', { schema })`                                                                       |
 | Authentication                 | Already global (`AuthModule`): every route needs a bearer token; `@Public()` opens one, `@StaffOnly()` / `@CustomerOnly()` restrict by account type      |
 | Tenant-scoped endpoint         | `@TenantScoped()` + `@Roles(...)` or `@UsePolicy(...)`; data through `TenantPrismaService.runInCurrent()`; repository methods take `tenantId` first      |
-| Who may call an endpoint       | Exactly one of `@Public()`, `@Can.Anyone()`, `@Roles()` (RBAC), `@UsePolicy()` (ABAC); the app refuses to start otherwise (see Authorization above)      |
+| Who may call an endpoint       | Exactly one of `@Public()`, `@Can.Anyone()`, `@Roles()` (RBAC), `@UsePolicy()` (ABAC); the app refuses to start otherwise (see Authorization below)      |
 | New tenant table               | `tenant_id` + FK, indexes starting with it, and `ENABLE ROW LEVEL SECURITY` + `tenant_isolation` policy in the migration                                 |
 | Create a staff user            | Insert `User` (`PENDING_SETUP`, no password), then `AccountSetupService.createSetupLink(userId, tx)` in the same transaction; email the URL after commit |
 | Configuration / env validation | `@nestjs/config`                                                                                                                                         |
@@ -471,43 +497,44 @@ To add a variable: add it to `envSchema` (with `.default()` or `.optional()`), t
 
 ### Variables
 
-| Variable                  | Used by                                                                                             | Default                                                                          |
-| ------------------------- | --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `PORT`                    | `main.ts`                                                                                           | `3000`                                                                           |
-| `NODE_ENV`                | `ObserveModule` — telemetry is on only when `production`                                            | unset (telemetry off)                                                            |
-| `OBSERVE_APP_KEY`         | `ObserveModule`                                                                                     | placeholder                                                                      |
-| `OBSERVE_APP_SECRET`      | `ObserveModule`                                                                                     | placeholder                                                                      |
-| `LOG_LEVEL`               | pino logger (`LoggingModule`)                                                                       | `info` in production, `debug` otherwise                                          |
-| `SWAGGER_ENABLED`         | `main.ts` — serve Swagger UI at `/docs`                                                             | on unless `NODE_ENV=production`                                                  |
-| `REDIS_URL`               | `SharedRedisModule`, `SharedQueueModule`                                                            | `redis://localhost:6379/2`                                                       |
-| `QUEUE_PREFIX`            | `SharedQueueModule` — Redis key prefix for BullMQ                                                   | `bull`                                                                           |
-| `MAIL_TRANSPORT`          | `SharedMailModule` — `smtp`, `log` or `file`                                                        | `smtp`                                                                           |
-| `SMTP_URL`                | `SharedMailModule` — SMTP server                                                                    | `smtp://localhost:1025` (Mailpit)                                                |
-| `SMTP_STARTTLS`           | `SharedMailModule` — `required` / `opportunistic` / `never`                                         | `required`, `opportunistic` on localhost                                         |
-| `MAIL_FROM`               | `SharedMailModule` — default sender                                                                 | `Backend <no-reply@example.com>`                                                 |
-| `DATABASE_URL`            | `PrismaService`, Prisma CLI — PostgreSQL connection string                                          | docker Postgres `localhost:5433/slotwise-poc-dev`; **required in production**    |
-| `DATABASE_POOL_MAX`       | `PrismaService` — max pool connections per process                                                  | `10`                                                                             |
-| `DATABASE_APP_ROLE`       | `PrismaService` — role the app switches to (RLS applies)                                            | `slotwise_app`                                                                   |
-| `DATABASE_ADMIN_ROLE`     | `AdminPrismaService` — BYPASSRLS role, admin/job code only                                          | `slotwise_admin`                                                                 |
-| `JWT_SECRET`              | `AuthModule` — HS256 key for access tokens, 32+ bytes                                               | public dev-only value; **required in production**                                |
-| `ACCESS_TOKEN_TTL`        | `AuthModule` — access-token lifetime                                                                | `15m`                                                                            |
-| `REFRESH_TOKEN_TTL`       | `AuthModule` — one refresh token's lifetime (families: 90 d)                                        | `30d`                                                                            |
-| `AUTH_THROTTLE_LIMIT`     | `AuthModule` — sign-in / magic-link / reset attempts per minute, per IP and per email               | `5`                                                                              |
-| `MEMBER_INVITE_LIMIT`     | `TeamModule` — add-member / resend-setup emails per business per hour (F04)                         | `20`                                                                             |
-| `APP_URL`                 | `AuthModule`, CORS — web app base URL: emailed links, social sign-in landings, the only CORS origin | `http://localhost:5173`                                                          |
-| `API_URL`                 | `AuthModule` — public API base URL; social sign-in callback URLs                                    | `http://localhost:3000`                                                          |
-| `GOOGLE_CLIENT_ID`        | `AuthModule` — Google sign-in for customers (with the secret)                                       | unset (Google off)                                                               |
-| `GOOGLE_CLIENT_SECRET`    | `AuthModule` — its secret                                                                           | unset                                                                            |
-| `MICROSOFT_CLIENT_ID`     | `AuthModule` — Microsoft sign-in for customers (with the secret)                                    | unset (Microsoft off)                                                            |
-| `MICROSOFT_CLIENT_SECRET` | `AuthModule` — its secret                                                                           | unset                                                                            |
-| `MICROSOFT_TENANT_ID`     | `AuthModule` — Entra tenant GUID; Microsoft is on only with client id + secret + tenant             | unset (Microsoft off); personal accounts: `9188040d-6c67-4c5b-b112-36a304b66dad` |
-| `PLATFORM_ADMIN_EMAIL`    | Seed only (`npm run db:seed`) — the platform admin's email                                          | unset (the seed refuses to run)                                                  |
-| `PLATFORM_ADMIN_PASSWORD` | Seed only — 10+ characters, not a breached password                                                 | unset (the seed refuses to run)                                                  |
-| `PLATFORM_ADMIN_NAME`     | Seed only — display name                                                                            | `Platform Admin`                                                                 |
-| `THROTTLE_TTL_MS`         | `RateLimitModule` — window length                                                                   | `60000`                                                                          |
-| `THROTTLE_LIMIT`          | `RateLimitModule` — requests per window per IP per route                                            | `100`                                                                            |
-| `TRUST_PROXY`             | `configureApp()` — proxy hop count for the client IP                                                | unset (don't trust `X-Forwarded-For`)                                            |
-| `SHUTDOWN_GRACE_MS`       | `HealthModule` — `/ready` answers 503 this long on SIGTERM                                          | `2000`                                                                           |
+| Variable                            | Used by                                                                                             | Default                                                                          |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `PORT`                              | `main.ts`                                                                                           | `3000`                                                                           |
+| `NODE_ENV`                          | `ObserveModule` — telemetry is on only when `production`                                            | unset (telemetry off)                                                            |
+| `OBSERVE_APP_KEY`                   | `ObserveModule`                                                                                     | placeholder                                                                      |
+| `OBSERVE_APP_SECRET`                | `ObserveModule`                                                                                     | placeholder                                                                      |
+| `LOG_LEVEL`                         | pino logger (`LoggingModule`)                                                                       | `info` in production, `debug` otherwise                                          |
+| `SWAGGER_ENABLED`                   | `main.ts` — serve Swagger UI at `/docs`                                                             | on unless `NODE_ENV=production`                                                  |
+| `REDIS_URL`                         | `SharedRedisModule`, `SharedQueueModule`                                                            | `redis://localhost:6379`                                                         |
+| `QUEUE_PREFIX`                      | `SharedQueueModule` — Redis key prefix for BullMQ                                                   | `bull`                                                                           |
+| `MAIL_TRANSPORT`                    | `SharedMailModule` — `smtp`, `log` or `file`                                                        | `smtp`                                                                           |
+| `SMTP_URL`                          | `SharedMailModule` — SMTP server                                                                    | `smtp://localhost:1025` (Mailpit)                                                |
+| `SMTP_STARTTLS`                     | `SharedMailModule` — `required` / `opportunistic` / `never`                                         | `required`, `opportunistic` on localhost                                         |
+| `MAIL_FROM`                         | `SharedMailModule` — default sender                                                                 | `Backend <no-reply@example.com>`                                                 |
+| `DATABASE_URL`                      | `PrismaService`, Prisma CLI — PostgreSQL connection string                                          | docker Postgres `localhost:5433/slotwise-dev`; **required in production**        |
+| `DATABASE_POOL_MAX`                 | `PrismaService` — max pool connections per process                                                  | `10`                                                                             |
+| `JWT_SECRET`                        | `AuthModule` — HS256 key for access tokens, 32+ bytes                                               | public dev-only value; **required in production**                                |
+| `ACCESS_TOKEN_TTL`                  | `AuthModule` — access-token lifetime                                                                | `15m`                                                                            |
+| `REFRESH_TOKEN_TTL`                 | `AuthModule` — one refresh token's lifetime (families: 90 d)                                        | `30d`                                                                            |
+| `AUTH_THROTTLE_LIMIT`               | `AuthModule` — sign-in / magic-link / reset attempts per minute, per IP and per email               | `5`                                                                              |
+| `APP_URL`                           | `AuthModule`, CORS — web app base URL: emailed links, social sign-in landings, the only CORS origin | `http://localhost:5173`                                                          |
+| `API_URL`                           | `AuthModule` — public API base URL; social sign-in callback URLs                                    | `http://localhost:3000`                                                          |
+| `GOOGLE_CLIENT_ID`                  | `AuthModule` — Google sign-in for customers (with the secret)                                       | unset (Google off)                                                               |
+| `GOOGLE_CLIENT_SECRET`              | `AuthModule` — its secret                                                                           | unset                                                                            |
+| `MICROSOFT_CLIENT_ID`               | `AuthModule` — Microsoft sign-in for customers (with the secret)                                    | unset (Microsoft off)                                                            |
+| `MICROSOFT_CLIENT_SECRET`           | `AuthModule` — its secret                                                                           | unset                                                                            |
+| `MICROSOFT_TENANT_ID`               | `AuthModule` — Entra tenant GUID; Microsoft is on only with client id + secret + tenant             | unset (Microsoft off); personal accounts: `9188040d-6c67-4c5b-b112-36a304b66dad` |
+| `MEMBER_INVITE_LIMIT`               | `TeamModule` — add-member / resend-setup emails per business per hour (F04)                         | `20`                                                                             |
+| `UNVERIFIED_ACCOUNT_RETENTION_DAYS` | Nightly cleanup (F15) — delete never-verified, unused customer accounts after this many days        | `7`                                                                              |
+| `DATABASE_APP_ROLE`                 | `PrismaService` — role the app switches to (RLS applies)                                            | `slotwise_app`                                                                   |
+| `DATABASE_ADMIN_ROLE`               | `AdminPrismaService` — BYPASSRLS role, admin/job code only                                          | `slotwise_admin`                                                                 |
+| `PLATFORM_ADMIN_EMAIL`              | Seed only (`npm run db:seed`) — the platform admin's email                                          | unset (the seed refuses to run)                                                  |
+| `PLATFORM_ADMIN_PASSWORD`           | Seed only — 10+ characters, not a breached password                                                 | unset (the seed refuses to run)                                                  |
+| `PLATFORM_ADMIN_NAME`               | Seed only — display name                                                                            | `Platform Admin`                                                                 |
+| `THROTTLE_TTL_MS`                   | `RateLimitModule` — window length                                                                   | `60000`                                                                          |
+| `THROTTLE_LIMIT`                    | `RateLimitModule` — requests per window per IP per route                                            | `100`                                                                            |
+| `TRUST_PROXY`                       | `configureApp()` — proxy hop count for the client IP                                                | unset (don't trust `X-Forwarded-For`)                                            |
+| `SHUTDOWN_GRACE_MS`                 | `HealthModule` — `/ready` answers 503 this long on SIGTERM                                          | `2000`                                                                           |
 
 `npm start`, `start:dev` and `start:debug` load `.env` with `--env-file .env`. `npm run start:prod` (`node dist/main`) does **not**, so in production the variables must come from the real environment.
 
@@ -528,7 +555,7 @@ To add a variable: add it to `envSchema` (with `.default()` or `.optional()`), t
 | `npm run start:prod`              | Runs the compiled `dist/main.js`                                                              |
 | `npm test`                        | Unit tests (`**/*.spec.ts`)                                                                   |
 | `npm run test:e2e`                | E2E tests (`**/*.e2e-spec.ts`) — boots the full `AppModule` against real Redis over HTTP      |
-| `npm run lint` / `npm run format` | oxlint / Prettier (`format:check` only checks)                                                |
+| `npm run lint` / `npm run format` | oxlint / Prettier (`format:check` in CI)                                                      |
 | `npm run typecheck`               | `tsc --noEmit` over `src/`, `test/` and `prisma/`                                             |
 
 ## Testing layers
@@ -537,9 +564,9 @@ To add a variable: add it to `envSchema` (with `.default()` or `.optional()`), t
 - **E2E tests** import the real `AppModule`, call `createNestApplication()` and `init()`, and send real HTTP requests through the full pipeline described above.
 - **E2E test data** is isolated from dev data and cleaned up automatically (`vitest.config.e2e.ts` + `test/setup/`):
 
-| Store      | E2E uses                                                       | Before the run                            | After the run (pass or fail)                            |
-| ---------- | -------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------- |
-| PostgreSQL | database `slotwise-poc-test` (`TEST_DATABASE_URL` to override) | created if missing, migrations applied    | every table truncated (schema + migration history kept) |
-| Redis      | logical database 3 (`TEST_REDIS_URL` to override)              | emptied (leftovers of an interrupted run) | emptied (`FLUSHDB`, never `FLUSHALL`)                   |
+| Store      | E2E uses                                                   | Before the run                            | After the run (pass or fail)                            |
+| ---------- | ---------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------- |
+| PostgreSQL | database `slotwise-test` (`TEST_DATABASE_URL` to override) | created if missing, migrations applied    | every table truncated (schema + migration history kept) |
+| Redis      | logical database 1 (`TEST_REDIS_URL` to override)          | emptied (leftovers of an interrupted run) | emptied (`FLUSHDB`, never `FLUSHALL`)                   |
 
 Both setups refuse to run against a Postgres database without "test" in its name, or Redis database 0.

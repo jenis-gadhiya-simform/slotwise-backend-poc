@@ -18,8 +18,7 @@ export const ErrorCode = {
   ServiceUnavailable: 'SERVICE_UNAVAILABLE',
   // Database constraints, when a service didn't map them to a domain code.
   AlreadyExists: 'ALREADY_EXISTS',
-  // Domain codes. Features add theirs here.
-  /** Another booking took the time first (exclusion constraint, F07, 409). */
+  // Domain codes. Features add theirs here (e.g. SLOT_TAKEN in F07).
   SlotTaken: 'SLOT_TAKEN',
   // F02 authentication
   /** Wrong email or password, or the account can't sign in (same answer for all). */

@@ -29,6 +29,7 @@ import {
   socialCallbackUrl,
   socialProviderConfigs,
 } from './social/social-providers.js';
+import { UnverifiedAccountsCleanupService } from './unverified-accounts-cleanup.service.js';
 import './auth.types.js';
 
 /** Issuer and audience of our access tokens, checked on every request. */
@@ -42,7 +43,8 @@ export const TOKEN_AUDIENCE = 'slotwise-api';
  * rotate in PostgreSQL with reuse detection.
  *
  * Import before RateLimitModule, so the throttler runs after authentication.
- * Exports `AccountSetupService` for flows that create staff users (F01, F04).
+ * Exports `AccountSetupService` for flows that create staff users (F01, F04),
+ * and `UnverifiedAccountsCleanupService` for the nightly cleanup job (F15).
  */
 @Module({
   imports: [
@@ -84,12 +86,14 @@ export const TOKEN_AUDIENCE = 'slotwise-api';
     CustomerAuthService,
     PasswordResetService,
     AccountKindGuard,
+    UnverifiedAccountsCleanupService,
   ],
   exports: [
     AccountSetupService,
     AuthTokensService,
     AccountKindGuard,
     UsersRepository,
+    UnverifiedAccountsCleanupService,
   ],
 })
 export class AuthModule {}

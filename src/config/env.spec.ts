@@ -7,7 +7,7 @@ describe('parseEnv', () => {
     expect(parseEnv({})).toMatchObject({
       NODE_ENV: 'development',
       PORT: 3000,
-      REDIS_URL: 'redis://localhost:6379/2',
+      REDIS_URL: 'redis://localhost:6379',
       THROTTLE_TTL_MS: 60_000,
       THROTTLE_LIMIT: 100,
       SHUTDOWN_GRACE_MS: 2_000,
@@ -85,7 +85,7 @@ describe('parseEnv', () => {
 
   it('defaults DATABASE_URL to the docker Postgres outside production', () => {
     expect(parseEnv({}).DATABASE_URL).toBe(
-      'postgresql://postgres:postgres@localhost:5433/slotwise-poc-dev',
+      'postgresql://postgres:postgres@localhost:5433/slotwise-dev',
     );
   });
 

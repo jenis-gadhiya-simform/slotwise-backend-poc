@@ -57,7 +57,7 @@ export const envSchema = z.object({
 
   // Redis, rate limiting, queues
   REDIS_URL: urlWithProtocol('redis', 'rediss').default(
-    'redis://localhost:6379/2',
+    'redis://localhost:6379',
   ),
   THROTTLE_TTL_MS: positiveInt.default(60_000),
   THROTTLE_LIMIT: positiveInt.default(100),
@@ -95,6 +95,9 @@ export const envSchema = z.object({
   REFRESH_TOKEN_TTL: duration.default('30d'),
   // Max sign-in / magic-link / password-reset attempts per minute, per IP and per email.
   AUTH_THROTTLE_LIMIT: positiveInt.default(5),
+  // Customer accounts nobody ever verified or used (a magic link requested but
+  // never opened) are deleted by the nightly cleanup job after this many days (F15).
+  UNVERIFIED_ACCOUNT_RETENTION_DAYS: positiveInt.max(365).default(7),
   // Team invitation emails (add member + resend setup) per business per hour (F04).
   MEMBER_INVITE_LIMIT: positiveInt.default(20),
   // Base URL of the web app; emailed links (account setup, magic link, reset) point here.
@@ -132,7 +135,7 @@ export const envSchema = z.object({
 });
 
 const LOCAL_DATABASE_URL =
-  'postgresql://postgres:postgres@localhost:5433/slotwise-poc-dev';
+  'postgresql://postgres:postgres@localhost:5433/slotwise-dev';
 
 /** Outside production only: a fixed, public secret so tokens survive restarts. */
 const DEV_JWT_SECRET = 'dev-only-insecure-jwt-secret-do-not-use-in-production';
