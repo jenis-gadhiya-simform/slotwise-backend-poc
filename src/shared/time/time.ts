@@ -15,8 +15,8 @@ import { z } from 'zod';
  *   and returns ISO 8601 strings with a `Z` suffix only; offsets are refused.
  * - `DISPLAY_TIMEZONE` is used **only** for emails, reports and job
  *   schedules. Never in the API, the database or env.
- * - Date arithmetic and formatting go through date-fns (`@date-fns/tz`
- *   for `DISPLAY_TIMEZONE`), not
+ * - Date arithmetic and formatting go through date-fns (`@date-fns/utc` for
+ *   UTC-pinned calendar maths, `@date-fns/tz` for `DISPLAY_TIMEZONE`), not
  *   hand-written millisecond maths.
  */
 export const DISPLAY_TIMEZONE = 'Asia/Kolkata';

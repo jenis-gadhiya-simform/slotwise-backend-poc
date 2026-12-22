@@ -35,6 +35,7 @@
   },
   "dependencies": {
     "@date-fns/tz": "^1.5.0",
+    "@date-fns/utc": "^2.1.1",
     "@nestjs-redis/client": "^2.0.1",
     "@nestjs-redis/throttler-storage": "^2.0.1",
     "@nestjs/authentication": "^0.1.7",

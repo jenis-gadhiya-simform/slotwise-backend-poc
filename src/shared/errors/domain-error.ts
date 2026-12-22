@@ -74,6 +74,13 @@ export const ErrorCode = {
   RoleRankTooLow: 'ROLE_RANK_TOO_LOW',
   /** Ownership can only go to another active Manager who has set up their account (422). */
   TransferTargetInvalid: 'TRANSFER_TARGET_INVALID',
+  // F05 catalog & schedules
+  /** A service's deposit is more than its price (422). */
+  DepositExceedsPrice: 'DEPOSIT_EXCEEDS_PRICE',
+  /** Two working-hours rows of the same calendar share a minute of the week (422). */
+  WorkingHoursOverlap: 'WORKING_HOURS_OVERLAP',
+  /** A time-off or holiday range doesn't end after it starts, or is too long (422). */
+  InvalidTimeRange: 'INVALID_TIME_RANGE',
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];

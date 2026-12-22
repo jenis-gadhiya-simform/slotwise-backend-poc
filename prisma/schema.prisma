@@ -214,8 +214,13 @@ model Tenant {
   createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  memberships Membership[]
-  staff       Staff[]
+  memberships  Membership[]
+  staff        Staff[]
+  services     Service[]
+  staffService StaffService[]
+  workingHours WorkingHours[]
+  timeOff      TimeOff[]
+  holidays     Holiday[]
 
   @@map("tenant")
 }
@@ -273,11 +278,115 @@ model Staff {
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  tenant     Tenant      @relation(fields: [tenantId], references: [id])
-  membership Membership?
+  tenant       Tenant         @relation(fields: [tenantId], references: [id])
+  membership   Membership?
+  services     StaffService[]
+  workingHours WorkingHours[]
+  timeOff      TimeOff[]
 
   @@index([tenantId, active])
   @@map("staff")
+}
+
+// ---------------------------------------------------------------------------
+// F05 Catalog & schedules. Everything time-related is UTC; money is integer
+// paise (INR implied). All tenant tables with RLS (`tenant_isolation`).
+// ---------------------------------------------------------------------------
+
+/// Something bookable. Never deleted: `DELETE /services/:id` sets
+/// `active = false`, so past bookings keep their service.
+model Service {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  name           String
+  /// 15..480
+  durationMin    Int      @map("duration_min")
+  bufferAfterMin Int      @default(0) @map("buffer_after_min")
+  /// Paise: 50000 = ₹500.00.
+  priceMinor     Int      @map("price_minor")
+  /// Paise, 0..priceMinor.
+  depositMinor   Int      @default(0) @map("deposit_minor")
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  tenant Tenant         @relation(fields: [tenantId], references: [id])
+  staff  StaffService[]
+
+  @@index([tenantId, active])
+  @@map("service")
+}
+
+/// Which calendars offer which services (`PUT /staff/:id/services`).
+model StaffService {
+  staffId   String @map("staff_id") @db.Uuid
+  serviceId String @map("service_id") @db.Uuid
+  tenantId  String @map("tenant_id") @db.Uuid
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id])
+  staff   Staff   @relation(fields: [staffId], references: [id], onDelete: Cascade)
+  service Service @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@id([staffId, serviceId])
+  @@index([tenantId, serviceId])
+  @@map("staff_service")
+}
+
+/// Weekly recurring window, all UTC: UTC ISO weekday (1 = Mon … 7 = Sun),
+/// UTC start time and a duration, so a shift may run past UTC midnight.
+model WorkingHours {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  staffId     String    @map("staff_id") @db.Uuid
+  weekday     Int
+  /// UTC time of day, e.g. 03:30 (= 09:00 IST).
+  startTime   DateTime  @map("start_time") @db.Time(0)
+  /// 1..1440
+  durationMin Int       @map("duration_min")
+  /// Null = no lower bound.
+  validFrom   DateTime? @map("valid_from") @db.Timestamptz(3)
+  /// Null = no upper bound (exclusive).
+  validTo     DateTime? @map("valid_to") @db.Timestamptz(3)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  staff  Staff  @relation(fields: [staffId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, staffId, weekday])
+  @@map("working_hours")
+}
+
+/// A staff member is unavailable for this exact UTC interval `[startsAt, endsAt)`.
+model TimeOff {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  staffId   String   @map("staff_id") @db.Uuid
+  startsAt  DateTime @map("starts_at") @db.Timestamptz(3)
+  endsAt    DateTime @map("ends_at") @db.Timestamptz(3)
+  reason    String?
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  staff  Staff  @relation(fields: [staffId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, staffId, startsAt])
+  @@map("time_off")
+}
+
+/// Business-wide closure, UTC range `[startsAt, endsAt)`.
+model Holiday {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  startsAt  DateTime @map("starts_at") @db.Timestamptz(3)
+  endsAt    DateTime @map("ends_at") @db.Timestamptz(3)
+  name      String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@index([tenantId, startsAt])
+  @@map("holiday")
 }
 
 /// Who did what, when (F09). Written in the same transaction as the change.

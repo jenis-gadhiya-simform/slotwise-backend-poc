@@ -1,4 +1,4 @@
-import { formatInr, paiseSchema } from './money.js';
+import { formatInr, paiseSchema, percentOfPaise } from './money.js';
 
 describe('formatInr', () => {
   it.each([
@@ -26,5 +26,26 @@ describe('paiseSchema', () => {
     expect(paiseSchema.safeParse(499.5).success).toBe(false);
     expect(paiseSchema.safeParse(-1).success).toBe(false);
     expect(paiseSchema.safeParse('49900').success).toBe(false);
+  });
+});
+
+describe('percentOfPaise', () => {
+  it.each([
+    [19_999, 1_250, 2_500], // 2499.875 → 2500
+    [10_001, 5_000, 5_001], // 5000.5 rounds half up
+    [10_003, 5_000, 5_002], // 5001.5 rounds half up
+    [99, 3_333, 33], // 32.9967 → 33
+    [49_900, 0, 0],
+    [49_900, 10_000, 49_900],
+  ])('%i paise × %i bps → %i', (paise, bps, expected) => {
+    expect(percentOfPaise(paise, bps)).toBe(expected);
+  });
+
+  it.each([-1, 10_001, 12.5])('refuses %s bps', (bps) => {
+    expect(() => percentOfPaise(100, bps)).toThrow(RangeError);
+  });
+
+  it('refuses non-integer paise', () => {
+    expect(() => percentOfPaise(199.99, 1_000)).toThrow(/integer number/);
   });
 });

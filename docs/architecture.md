@@ -4,18 +4,18 @@ This document describes how the backend is put together and how an HTTP request 
 
 ## Tech stack
 
-| Concern       | Choice                                                             |
-| ------------- | ------------------------------------------------------------------ |
-| Runtime       | Node.js, **ESM only** (`"type": "module"`)                         |
-| Framework     | NestJS 12 (`@nestjs/core`, `@nestjs/common`)                       |
-| HTTP adapter  | Express (`@nestjs/platform-express`)                               |
-| Language      | TypeScript (strict, `module: nodenext`, target ES2023)             |
-| Observability | NestJS Observe (`@nestjs/observe`) — traces, errors, logs, metrics |
-| Logging       | pino via `nestjs-pino` (+ `pino-http`, `pino-pretty` in dev)       |
-| Dates & times | `date-fns` v4 + `@date-fns/tz` (display zone)                      |
-| API docs      | OpenAPI via `@nestjs/swagger` — Swagger UI at `/docs`              |
-| Tests         | Vitest + `@nestjs/testing`, Supertest for e2e                      |
-| Lint / format | oxlint (type-aware) / Prettier                                     |
+| Concern       | Choice                                                                      |
+| ------------- | --------------------------------------------------------------------------- |
+| Runtime       | Node.js, **ESM only** (`"type": "module"`)                                  |
+| Framework     | NestJS 12 (`@nestjs/core`, `@nestjs/common`)                                |
+| HTTP adapter  | Express (`@nestjs/platform-express`)                                        |
+| Language      | TypeScript (strict, `module: nodenext`, target ES2023)                      |
+| Observability | NestJS Observe (`@nestjs/observe`) — traces, errors, logs, metrics          |
+| Logging       | pino via `nestjs-pino` (+ `pino-http`, `pino-pretty` in dev)                |
+| Dates & times | `date-fns` v4 + `@date-fns/utc` (UTC maths) + `@date-fns/tz` (display zone) |
+| API docs      | OpenAPI via `@nestjs/swagger` — Swagger UI at `/docs`                       |
+| Tests         | Vitest + `@nestjs/testing`, Supertest for e2e                               |
+| Lint / format | oxlint (type-aware) / Prettier                                              |
 
 ## Project layout
 
@@ -71,10 +71,12 @@ backend/
 │       │   └── logger.module.ts # LoggingModule (nestjs-pino)
 │       ├── rate-limit/          # RateLimitModule: global ThrottlerGuard, Redis storage
 │       ├── authorization/       # AuthzModule (F03): @nestjs/authorization, SubjectResolver, @Roles / @UsePolicy, coverage check
-│       │   └── policies/        # MemberPolicy, StaffPolicy, TenantPolicy (pure rules → Decision)
+│       │   └── policies/        # MemberPolicy, StaffPolicy, TenantPolicy, SchedulePolicy (pure rules → Decision)
 │       ├── tenancy/             # TenancyModule (F01): /admin/tenants, /tenants/current, /public/:slug, TenantResolver
 │       │   └── repositories/    # tenants, memberships, staff (exported for tenant features)
 │       ├── team/                # TeamModule (F04): /members (add, list, change role/bookable, remove, resend setup), /staff, ownership transfer (F03)
+│       ├── catalog/             # CatalogModule (F05): /services, /holidays, /staff/:staffId/{services,working-hours,time-off}; working-hours.ts (UTC weekly windows: overlap, expansion)
+│       │   └── repositories/    # services (+ staff_service), working hours, time off, holidays (exported for F06)
 │       └── <feature>/
 │           ├── <feature>.module.ts
 │           ├── <feature>.controller.ts
@@ -221,17 +223,19 @@ Read it anywhere with `RequestContext.requestId()` / `RequestContext.actor()`: n
 
 ### Time and money
 
-| Rule                                                                                                         | Helper (`src/shared/`)                                                    |
-| ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
-| Instants are UTC in the API, code and database. API strings are ISO 8601 ending in `Z`; offsets are rejected | `utcInstantSchema` (Zod → `Date`), `parseUtc()`, `toUtcIso()`             |
-| Ranges are half-open `[start, end)` (touching ranges don't overlap), like `tstzrange '[)'`                   | `rangesOverlap()`                                                         |
-| Postgres sessions run with `TimeZone=UTC`                                                                    | `PrismaService` pool option                                               |
-| `Asia/Kolkata` is used **only** for emails, reports and job schedules                                        | `DISPLAY_TIMEZONE`, `formatForEmail()` → `Tue, 24 Nov 2026, 3:30 pm IST`  |
-| Money is integer paise (`49900` = ₹499.00), currency INR implied                                             | `paiseSchema`, `formatInr()` → `₹1,00,000.00` (server-rendered text only) |
+| Rule                                                                                                         | Helper (`src/shared/`)                                                      |
+| ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
+| Instants are UTC in the API, code and database. API strings are ISO 8601 ending in `Z`; offsets are rejected | `utcInstantSchema` (Zod → `Date`), `parseUtc()`, `toUtcIso()`               |
+| Ranges are half-open `[start, end)` (touching ranges don't overlap), like `tstzrange '[)'`                   | `rangesOverlap()`                                                           |
+| Postgres sessions run with `TimeZone=UTC`                                                                    | `PrismaService` pool option                                                 |
+| `Asia/Kolkata` is used **only** for emails, reports and job schedules                                        | `DISPLAY_TIMEZONE`, `formatForEmail()` → `Tue, 24 Nov 2026, 3:30 pm IST`    |
+| Money is integer paise (`49900` = ₹499.00), currency INR implied                                             | `paiseSchema`, `formatInr()` → `₹1,00,000.00` (server-rendered text only)   |
+| A percentage of an amount is rounded half-up to the paisa, in integers (basis points)                        | `percentOfPaise(paise, bps)`                                                |
+| Weekly working hours: UTC ISO weekday + UTC `HH:MM` + `durationMin` (may run past UTC midnight)              | `modules/catalog/working-hours.ts`: `findOverlap()`, `expandWorkingHours()` |
 
 No timezone or currency appears in env, database columns or the API.
 
-**Date library.** All date arithmetic, comparison and formatting goes through **date-fns** (functions such as `addMilliseconds`, `subDays`, `isBefore`, `areIntervalsOverlapping`, `format`; durations from `date-fns/constants`: `millisecondsInMinute`, `minutesInDay`, …). `DISPLAY_TIMEZONE` rendering uses `TZDate` from `@date-fns/tz`. Don't hand-roll `getTime()` arithmetic, `* 60 * 1000` durations or `Intl.DateTimeFormat`.
+**Date library.** All date arithmetic, comparison and formatting goes through **date-fns** (functions such as `addMilliseconds`, `subDays`, `isBefore`, `areIntervalsOverlapping`, `format`; durations from `date-fns/constants`: `millisecondsInMinute`, `minutesInDay`, …). Calendar maths that must be UTC whatever the server's time zone wraps the instant in `UTCDate` from `@date-fns/utc` (a plain `Date` would use the host's zone and drift by an hour across DST); `DISPLAY_TIMEZONE` rendering uses `TZDate` from `@date-fns/tz`. Don't hand-roll `getTime()` arithmetic, `* 60 * 1000` durations or `Intl.DateTimeFormat`.
 
 ### Logging
 
@@ -403,6 +407,7 @@ Many businesses share one database. Every business-owned table has `tenant_id uu
 - **`TenantResolver`** (on `@TenantScoped()` routes, called by F03's `SubjectResolver`) resolves the business for staff requests: `X-Tenant-Id` picks one of the user's active memberships (or the only one), suspended → 403 `TENANT_SUSPENDED`, not a member → 403 `NOT_A_MEMBER`, several and no header → 400 `TENANT_REQUIRED`; the membership becomes the subject (`tenantId`, `role`, `staffId`) and `RequestContext.setActor({ tenantId, role })`.
 - Public pages take the business from the path (`/public/:slug`); a suspended business is a 404 there.
 - **Team (F04).** `membership` is a login's role in one business; `staff` is a bookable calendar, linked by `membership.staff_id` (STAFF always have one; other roles when `bookable`). Calendars are never deleted: removing a member or pausing a calendar sets `staff.active = false`. Who may add/change/remove whom is `MemberPolicy` (F03 rule A8: Owner/Manager only, and `rank(actor) > rank(target)`); anything that would add, change or remove an OWNER is 422 `OWNERSHIP_TRANSFER_REQUIRED`. Invitation emails are capped per business by `MemberInviteLimiter` (`MEMBER_INVITE_LIMIT`/hour, Redis).
+- **Catalog & schedules (F05).** `service` (price/deposit in paise, `0 ≤ deposit ≤ price`; never deleted, `DELETE` deactivates), `staff_service` (which calendars offer what), `working_hours` (UTC weekday + `time` + `duration_min`, optional `valid_from`/`valid_to`; `PUT` replaces the week under a `FOR UPDATE` lock on the calendar and refuses rows that share a minute of the week, wrapping Sunday → Monday: 422 `WORKING_HOURS_OVERLAP`), `time_off` (exact UTC range ≤ 90 days) and `holiday` (business-wide UTC range ≤ 366 days). Bad ranges are 422 `INVALID_TIME_RANGE`. CHECK constraints in the migration back the API rules.
 - The `tenant` table itself has no `tenant_id` and no RLS (it is the public profile); `audit_log` is RLS'd and append-only for the app role (`INSERT`, `SELECT`).
 - **A new tenant table** needs, in its migration: `ALTER TABLE … ENABLE ROW LEVEL SECURITY` and `CREATE POLICY tenant_isolation ON … USING (tenant_id = app_current_tenant_id()) WITH CHECK (tenant_id = app_current_tenant_id())`. Grants come from default privileges.
 - In production the login user in `DATABASE_URL` must be a member of both roles (the migration grants them to the migrating user); creating `slotwise_admin` with `BYPASSRLS` needs a superuser once.
@@ -414,16 +419,19 @@ Many businesses share one database. Every business-owned table has `tenant_id uu
 - **Deny by default** — `AuthorizationCoverageCheck` scans every controller at startup and refuses to start unless each route declares exactly one of `@Public()`, `@Can.Anyone()`, `@Roles()`, `@UsePolicy()`, tenant roles come with `@TenantScoped()`, and every `@TenantScoped()` route says who may call it.
 - Denials are logged (`Authorization` logger) with the policy, ability and subject kind/role.
 
-| Route(s)                                                          | Declared as                                                                 |
-| ----------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `/admin/tenants/*`                                                | `@Roles(PLATFORM_ADMIN_ROLE)`                                               |
-| `GET /tenants/current`, `GET /members`, `GET /staff`              | `@Roles(...ANY_MEMBER)`                                                     |
-| `PATCH /tenants/current`                                          | `@Roles(OWNER, MANAGER)`                                                    |
-| `POST/PATCH/DELETE /members…`, `resend-setup`                     | `@UsePolicy(MemberPolicy, 'manage')` + rank rule A8 in the service          |
-| `PATCH /staff/:id`                                                | `@UsePolicy(StaffPolicy, 'update')` + own-calendar rule in the service      |
-| `POST /tenants/current/transfer-ownership`                        | `@UsePolicy(TenantPolicy, 'transferOwnership')` + password and target rules |
-| `/me/*`                                                           | `@Can.Anyone()` (+ `@CustomerOnly()` where customer-only)                   |
-| `/auth/*`, `/public/*`, `/health`, `/ready`, `/dev/emails/*`, `/` | `@Public()`                                                                 |
+| Route(s)                                                                | Declared as                                                                         |
+| ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `/admin/tenants/*`                                                      | `@Roles(PLATFORM_ADMIN_ROLE)`                                                       |
+| `GET /tenants/current`, `GET /members`, `GET /staff`                    | `@Roles(...ANY_MEMBER)`                                                             |
+| `PATCH /tenants/current`                                                | `@Roles(OWNER, MANAGER)`                                                            |
+| `POST/PATCH/DELETE /members…`, `resend-setup`                           | `@UsePolicy(MemberPolicy, 'manage')` + rank rule A8 in the service                  |
+| `PATCH /staff/:id`                                                      | `@UsePolicy(StaffPolicy, 'update')` + own-calendar rule in the service              |
+| `GET /services…`, `GET /holidays`, `GET /staff/:id/services`            | `@Roles(...ANY_MEMBER)`                                                             |
+| `POST/PATCH/DELETE /services…`, `/holidays…`, `PUT /staff/:id/services` | `@Roles(OWNER, MANAGER)`                                                            |
+| `/staff/:id/working-hours`, `/staff/:id/time-off…`                      | `@UsePolicy(SchedulePolicy, 'manage')` + rule A1 (`read` / `change`) in the service |
+| `POST /tenants/current/transfer-ownership`                              | `@UsePolicy(TenantPolicy, 'transferOwnership')` + password and target rules         |
+| `/me/*`                                                                 | `@Can.Anyone()` (+ `@CustomerOnly()` where customer-only)                           |
+| `/auth/*`, `/public/*`, `/health`, `/ready`, `/dev/emails/*`, `/`       | `@Public()`                                                                         |
 
 **Audit log (F09 table).** `AuditService.record(tx, { tenantId, action, entityType, entityId, before, after })` inserts in the caller's transaction; actor, role, request id and IP come from `RequestContext`.
 

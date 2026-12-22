@@ -11,6 +11,7 @@ import { SharedRedisModule } from '../../shared/redis/redis.module.js';
 import { AuditModule } from '../audit/audit.module.js';
 import { AuthModule } from '../auth/auth.module.js';
 import { AuthzModule } from '../authorization/authorization.module.js';
+import { CatalogModule } from '../catalog/catalog.module.js';
 import { EmailModule } from '../email/email.module.js';
 import { HealthModule } from '../health/health.module.js';
 import { LoggingModule } from '../logger/logger.module.js';
@@ -47,6 +48,7 @@ import { env, isProduction } from '../../config/env.js';
     AuditModule,
     TenancyModule,
     TeamModule,
+    CatalogModule,
   ],
   controllers: [AppController],
   providers: [

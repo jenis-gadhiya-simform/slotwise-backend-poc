@@ -37,6 +37,19 @@ export class StaffRepository {
     });
   }
 
+  /**
+   * Locks the calendar row until the transaction ends (`FOR UPDATE`), so
+   * two requests replacing its schedule (F05) run one after the other.
+   * `false` when it doesn't exist in this tenant.
+   */
+  async lockById(tenantId: string, staffId: string, tx: Tx): Promise<boolean> {
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM staff
+      WHERE id = ${staffId}::uuid AND tenant_id = ${tenantId}::uuid
+      FOR UPDATE`;
+    return rows.length > 0;
+  }
+
   /** Oldest first (UUIDv7 ids are time-ordered). */
   async list(
     tenantId: string,
