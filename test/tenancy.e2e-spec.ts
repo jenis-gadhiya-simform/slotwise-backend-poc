@@ -95,6 +95,9 @@ describe('Tenancy & onboarding (e2e)', () => {
           city: 'Ahmedabad',
           address: null,
           status: 'ACTIVE',
+          slotStepMin: 15,
+          minNoticeMin: 120,
+          maxHorizonDays: 90,
           createdAt: expect.stringMatching(/Z$/),
         },
         owner: {
@@ -446,6 +449,41 @@ describe('Tenancy & onboarding (e2e)', () => {
         .auth(ownerToken, { type: 'bearer' })
         .send({ timezone: 'Asia/Kolkata' })
         .expect(400);
+    });
+
+    it('Owner changes the booking settings (F06) within their limits', async () => {
+      const { tenantId, ownerToken } = await onboard();
+      const res = await http()
+        .patch('/tenants/current')
+        .auth(ownerToken, { type: 'bearer' })
+        .send({ slotStepMin: 30, minNoticeMin: 0, maxHorizonDays: 30 })
+        .expect(200);
+      expect(res.body).toMatchObject({
+        slotStepMin: 30,
+        minNoticeMin: 0,
+        maxHorizonDays: 30,
+      });
+      const entry = await admin.auditLog.findFirstOrThrow({
+        where: { tenantId, action: 'tenant.updated' },
+      });
+      expect(entry.before).toEqual({
+        slotStepMin: 15,
+        minNoticeMin: 120,
+        maxHorizonDays: 90,
+      });
+
+      for (const body of [
+        { slotStepMin: 4 },
+        { slotStepMin: 15.5 },
+        { minNoticeMin: -1 },
+        { maxHorizonDays: 366 },
+      ]) {
+        await http()
+          .patch('/tenants/current')
+          .auth(ownerToken, { type: 'bearer' })
+          .send(body)
+          .expect(400);
+      }
     });
 
     it('lets any member read it but only Owner/Manager update it', async () => {

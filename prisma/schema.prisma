@@ -202,17 +202,24 @@ enum TenantStatus {
 /// A business. The root of tenancy: it has no tenant_id and no RLS; its
 /// fields are the public profile.
 model Tenant {
-  id        String       @id @default(uuid(7)) @db.Uuid
+  id             String       @id @default(uuid(7)) @db.Uuid
   /// Public booking URL: /b/glow-salon. Lowercase, ^[a-z0-9-]{3,40}$.
-  slug      String       @unique
-  name      String
+  slug           String       @unique
+  name           String
   /// E.164, +91…
-  phone     String?
-  city      String?
-  address   String?
-  status    TenantStatus @default(ACTIVE)
-  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+  phone          String?
+  city           String?
+  address        String?
+  status         TenantStatus @default(ACTIVE)
+  /// Availability (F06): slots start every N minutes from the start of each
+  /// working-hours window. 5..120.
+  slotStepMin    Int          @default(15) @map("slot_step_min")
+  /// Availability (F06): the earliest bookable start is now + this. 0..10080.
+  minNoticeMin   Int          @default(120) @map("min_notice_min")
+  /// Availability (F06): nothing starts later than now + this many days. 1..365.
+  maxHorizonDays Int          @default(90) @map("max_horizon_days")
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   memberships  Membership[]
   staff        Staff[]
@@ -221,6 +228,7 @@ model Tenant {
   workingHours WorkingHours[]
   timeOff      TimeOff[]
   holidays     Holiday[]
+  bookings     Booking[]
 
   @@map("tenant")
 }
@@ -283,6 +291,7 @@ model Staff {
   services     StaffService[]
   workingHours WorkingHours[]
   timeOff      TimeOff[]
+  bookings     Booking[]
 
   @@index([tenantId, active])
   @@map("staff")
@@ -310,8 +319,9 @@ model Service {
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  tenant Tenant         @relation(fields: [tenantId], references: [id])
-  staff  StaffService[]
+  tenant   Tenant         @relation(fields: [tenantId], references: [id])
+  staff    StaffService[]
+  bookings Booking[]
 
   @@index([tenantId, active])
   @@map("service")
@@ -387,6 +397,69 @@ model Holiday {
 
   @@index([tenantId, startsAt])
   @@map("holiday")
+}
+
+// ---------------------------------------------------------------------------
+// F07 Bookings. The table is created by F06 (availability subtracts the time
+// bookings occupy, and its index doubles as F07's exclusion constraint);
+// F07 adds the constraint, the customer link and the flows.
+// ---------------------------------------------------------------------------
+
+enum BookingStatus {
+  /// Waiting for the deposit until `holdExpiresAt`; occupies time until then.
+  HELD
+  CONFIRMED
+  CANCELLED
+  /// A hold that ran out.
+  EXPIRED
+  COMPLETED
+  NO_SHOW
+
+  @@map("booking_status")
+}
+
+enum BookingSource {
+  /// The customer booked on the public page.
+  ONLINE
+  /// A member booked on the customer's behalf.
+  STAFF
+
+  @@map("booking_source")
+}
+
+/// An appointment, `[startAt, endAt)` in UTC. HELD (unexpired) and CONFIRMED
+/// bookings occupy their calendar's time; `endAt` already includes the
+/// service's buffer.
+model Booking {
+  id            String        @id @default(uuid(7)) @db.Uuid
+  tenantId      String        @map("tenant_id") @db.Uuid
+  staffId       String        @map("staff_id") @db.Uuid
+  serviceId     String        @map("service_id") @db.Uuid
+  /// Tenant-scoped customer; the foreign key comes with the Customer model (F07/F08).
+  customerId    String        @map("customer_id") @db.Uuid
+  startAt       DateTime      @map("start_at") @db.Timestamptz(3)
+  /// start + duration + buffer.
+  endAt         DateTime      @map("end_at") @db.Timestamptz(3)
+  status        BookingStatus
+  holdExpiresAt DateTime?     @map("hold_expires_at") @db.Timestamptz(3)
+  priceMinor    Int           @map("price_minor")
+  depositMinor  Int           @map("deposit_minor")
+  source        BookingSource
+  notes         String?
+  /// Optimistic locking for edits (F07).
+  version       Int           @default(0)
+  cancelledAt   DateTime?     @map("cancelled_at") @db.Timestamptz(3)
+  cancelReason  String?       @map("cancel_reason")
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id])
+  staff   Staff   @relation(fields: [staffId], references: [id])
+  service Service @relation(fields: [serviceId], references: [id])
+
+  @@index([tenantId, startAt, id])
+  @@index([tenantId, customerId, startAt])
+  @@map("booking")
 }
 
 /// Who did what, when (F09). Written in the same transaction as the change.

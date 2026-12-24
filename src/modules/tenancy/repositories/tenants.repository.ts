@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { Prisma, TenantStatus } from '../../../generated/prisma/client.js';
+import { type Prisma, TenantStatus } from '../../../generated/prisma/client.js';
 import { PrismaService } from '../../../shared/database/prisma.service.js';
 
 type Db = PrismaService | Prisma.TransactionClient;
@@ -12,6 +12,9 @@ export const tenantSelect = {
   city: true,
   address: true,
   status: true,
+  slotStepMin: true,
+  minNoticeMin: true,
+  maxHorizonDays: true,
   createdAt: true,
 } as const;
 
@@ -67,6 +70,41 @@ export class TenantsRepository {
       where: { id: tenantId },
       data,
       select: tenantSelect,
+    });
+  }
+
+  /**
+   * The public directory (`GET /public`): ACTIVE businesses by name (then
+   * id), keyset-paginated after `after`; `q` matches name or city,
+   * case-insensitively. Only public profile fields.
+   */
+  async listPublic(query: {
+    q?: string;
+    after?: { name: string; id: string };
+    take: number;
+  }) {
+    const { q, after, take } = query;
+    return this.prisma.tenant.findMany({
+      where: {
+        status: TenantStatus.ACTIVE,
+        ...(q && {
+          OR: [
+            { name: { contains: q, mode: 'insensitive' } },
+            { city: { contains: q, mode: 'insensitive' } },
+          ],
+        }),
+        ...(after && {
+          AND: {
+            OR: [
+              { name: { gt: after.name } },
+              { name: after.name, id: { gt: after.id } },
+            ],
+          },
+        }),
+      },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      take,
+      select: { id: true, slug: true, name: true, city: true },
     });
   }
 

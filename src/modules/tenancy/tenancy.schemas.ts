@@ -61,12 +61,30 @@ export const updateTenantSchema = z
     phone: phoneSchema.nullable().optional(),
     city: optionalText(100).nullable().optional(),
     address: optionalText(300).nullable().optional(),
+    /** Availability (F06): slots every N minutes from the start of each working-hours window. */
+    slotStepMin: z.number().int().min(5).max(120).optional(),
+    /** Availability (F06): earliest bookable start, minutes from now (max 7 days). */
+    minNoticeMin: z.number().int().min(0).max(10_080).optional(),
+    /** Availability (F06): latest bookable start, days from now. */
+    maxHorizonDays: z.number().int().min(1).max(365).optional(),
   })
   .strict()
   .refine((body) => Object.keys(body).length > 0, 'Nothing to update');
 export type UpdateTenantDto = z.infer<typeof updateTenantSchema>;
 
 export const tenantIdParamSchema = z.uuid();
+
+/** `GET /public`: the business directory customers browse. */
+export const listPublicTenantsQuerySchema = z.object({
+  /** Matches the business name or city, case-insensitively. */
+  q: z.string().trim().min(1).max(100).optional(),
+  /** The `nextCursor` of the previous page. */
+  cursor: z.uuid().optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(24),
+});
+export type ListPublicTenantsQuery = z.infer<
+  typeof listPublicTenantsQuerySchema
+>;
 
 export const listTenantsQuerySchema = z.object({
   status: z.enum(TenantStatus).optional(),

@@ -72,11 +72,13 @@ backend/
 │       ├── rate-limit/          # RateLimitModule: global ThrottlerGuard, Redis storage
 │       ├── authorization/       # AuthzModule (F03): @nestjs/authorization, SubjectResolver, @Roles / @UsePolicy, coverage check
 │       │   └── policies/        # MemberPolicy, StaffPolicy, TenantPolicy, SchedulePolicy (pure rules → Decision)
-│       ├── tenancy/             # TenancyModule (F01): /admin/tenants, /tenants/current, /public/:slug, TenantResolver
+│       ├── tenancy/             # TenancyModule (F01): /admin/tenants, /tenants/current, /public (directory), /public/:slug, TenantResolver
 │       │   └── repositories/    # tenants, memberships, staff (exported for tenant features)
 │       ├── team/                # TeamModule (F04): /members (add, list, change role/bookable, remove, resend setup), /staff, ownership transfer (F03)
 │       ├── catalog/             # CatalogModule (F05): /services, /holidays, /staff/:staffId/{services,working-hours,time-off}; working-hours.ts (UTC weekly windows: overlap, expansion)
 │       │   └── repositories/    # services (+ staff_service), working hours, time off, holidays (exported for F06)
+│       ├── availability/        # AvailabilityModule (F06): GET /public/:slug/{availability,services}; one PostgreSQL range/multirange query; availability.reference.ts (TS twin for tests)
+│       │   └── repositories/    # AvailabilityRepository + availabilitySql() (also used by scripts/perf/)
 │       ├── maintenance/         # MaintenanceModule (F15): "maintenance" queue, nightly schedules (BullMQ job schedulers), worker, /admin/maintenance
 │       └── <feature>/
 │           ├── <feature>.module.ts
@@ -87,7 +89,8 @@ backend/
 │   ├── setup/                   # e2e global setup: test database + Redis db 1
 │   └── *.e2e-spec.ts            # End-to-end tests against the full AppModule
 ├── .github/workflows/ci.yml     # CI: format, lint, typecheck, unit, migrations, seed, e2e, build
-├── docs/                        # Project documentation (this file)
+├── docs/                        # Project documentation (this file); docs/perf/ for measured plans and latency
+├── scripts/perf/                # Perf datasets + measurements (npm run perf:availability:seed / perf:availability)
 ├── prisma/
 │   ├── schema.prisma            # Data model
 │   ├── migrations/              # SQL migrations (committed)
@@ -417,9 +420,12 @@ Many businesses share one database. Every business-owned table has `tenant_id uu
 
 - `TenantPrismaService.run(tenantId, (tx) => …)` opens a transaction and runs `set_config('app.tenant_id', tenantId, true)` (transaction-local, so pooled connections never leak a tenant). `runInCurrent()` takes the tenant from `RequestContext`; `runAsUser(userId)` sets `app.user_id` to list a user's own memberships (policy `own_memberships`). Outside these, the app role sees **zero** tenant rows.
 - **`TenantResolver`** (on `@TenantScoped()` routes, called by F03's `SubjectResolver`) resolves the business for staff requests: `X-Tenant-Id` picks one of the user's active memberships (or the only one), suspended → 403 `TENANT_SUSPENDED`, not a member → 403 `NOT_A_MEMBER`, several and no header → 400 `TENANT_REQUIRED`; the membership becomes the subject (`tenantId`, `role`, `staffId`) and `RequestContext.setActor({ tenantId, role })`.
-- Public pages take the business from the path (`/public/:slug`); a suspended business is a 404 there.
+- Public pages take the business from the path (`/public/:slug`); a suspended business is a 404 there. `GET /public` is the business directory customers browse: ACTIVE businesses by name (`slug`, `name`, `city` only), `?q=` matches name or city case-insensitively, keyset-paginated on `(name, id)` with `nextCursor` = the last id. It reads only the `tenant` table (no RLS), so no cross-tenant access is needed.
 - **Team (F04).** `membership` is a login's role in one business; `staff` is a bookable calendar, linked by `membership.staff_id` (STAFF always have one; other roles when `bookable`). Calendars are never deleted: removing a member or pausing a calendar sets `staff.active = false`. Who may add/change/remove whom is `MemberPolicy` (F03 rule A8: Owner/Manager only, and `rank(actor) > rank(target)`); anything that would add, change or remove an OWNER is 422 `OWNERSHIP_TRANSFER_REQUIRED`. Invitation emails are capped per business by `MemberInviteLimiter` (`MEMBER_INVITE_LIMIT`/hour, Redis).
 - **Catalog & schedules (F05).** `service` (price/deposit in paise, `0 ≤ deposit ≤ price`; never deleted, `DELETE` deactivates), `staff_service` (which calendars offer what), `working_hours` (UTC weekday + `time` + `duration_min`, optional `valid_from`/`valid_to`; `PUT` replaces the week under a `FOR UPDATE` lock on the calendar and refuses rows that share a minute of the week, wrapping Sunday → Monday: 422 `WORKING_HOURS_OVERLAP`), `time_off` (exact UTC range ≤ 90 days) and `holiday` (business-wide UTC range ≤ 366 days). Bad ranges are 422 `INVALID_TIME_RANGE`. CHECK constraints in the migration back the API rules.
+- **Availability (F06).** `GET /public/:slug/availability?serviceId&from&to[&staffId]` (public, UTC instants, ≤ 31 days, 422 `INVALID_TIME_RANGE`) returns `{ items: [{ startsAt, staffId }] }` sorted by start then calendar. Free time = working hours − holidays − time off − bookings that occupy time (CONFIRMED, or HELD with `hold_expires_at > now()`; `booking.end_at` already includes the buffer), computed in **one SQL query** with `tstzrange` / `range_agg` / `tstzmultirange` (`availabilitySql()`). Slots step by the tenant's `slot_step_min` from the start of each merged working-hours range and respect `min_notice_min` / `max_horizon_days` (tenant columns, `PATCH /tenants/current`). `availability.reference.ts` is the pure-TS twin; an e2e property test compares both on 500 random schedules. Unknown/suspended business, unknown/inactive service, or a calendar that doesn't offer it → 404. `GET /public/:slug/services` lists what the booking page offers: active services with at least one active calendar, and their `staffIds`.
+- **RLS and indexes: only leakproof operators become index conditions.** Under row-level security PostgreSQL won't evaluate a non-leakproof operator (range `&&`, most functions) before the tenant policy, so such predicates are filters, not index conditions. `uuid =` and `timestamptz < / >` are leakproof: write window overlap as `start < $end AND end > $start` and index the scalar columns (GiST via `btree_gist` when combining equality + two bounds, e.g. `booking_busy_idx`, `time_off_staff_range_idx`). Check plans **as the app role** with `app.tenant_id` set, not as a superuser. See `docs/perf/availability-explain.md`.
+- **`booking`** (created by F06, flows in F07): `[start_at, end_at)` UTC, `status` (`BookingStatus`), `hold_expires_at` required when HELD, `source` (`BookingSource`); `customer_id` has no FK until the Customer model lands.
 - The `tenant` table itself has no `tenant_id` and no RLS (it is the public profile); `audit_log` is RLS'd and append-only for the app role (`INSERT`, `SELECT`).
 - **A new tenant table** needs, in its migration: `ALTER TABLE … ENABLE ROW LEVEL SECURITY` and `CREATE POLICY tenant_isolation ON … USING (tenant_id = app_current_tenant_id()) WITH CHECK (tenant_id = app_current_tenant_id())`. Grants come from default privileges.
 - In production the login user in `DATABASE_URL` must be a member of both roles (the migration grants them to the migrating user); creating `slotwise_admin` with `BYPASSRLS` needs a superuser once.
@@ -556,7 +562,9 @@ To add a variable: add it to `envSchema` (with `.default()` or `.optional()`), t
 | `npm test`                        | Unit tests (`**/*.spec.ts`)                                                                   |
 | `npm run test:e2e`                | E2E tests (`**/*.e2e-spec.ts`) — boots the full `AppModule` against real Redis over HTTP      |
 | `npm run lint` / `npm run format` | oxlint / Prettier (`format:check` in CI)                                                      |
-| `npm run typecheck`               | `tsc --noEmit` over `src/`, `test/` and `prisma/`                                             |
+| `npm run typecheck`               | `tsc --noEmit` over `src/`, `test/`, `prisma/` and `scripts/`                                 |
+| `npm run perf:availability:seed`  | Replace business `perf-salon` in the dev DB: 50 calendars, ~210k bookings (never production)  |
+| `npm run perf:availability`       | EXPLAIN before/after indexes + p50/p95 of the availability query (`-- --base-url` for HTTP)   |
 
 ## Testing layers
 

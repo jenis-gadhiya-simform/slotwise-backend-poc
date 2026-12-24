@@ -7,7 +7,10 @@ import {
   type TenantView,
   TenantsRepository,
 } from './repositories/tenants.repository.js';
-import type { UpdateTenantDto } from './tenancy.schemas.js';
+import type {
+  ListPublicTenantsQuery,
+  UpdateTenantDto,
+} from './tenancy.schemas.js';
 import { TenantStatus } from '../../generated/prisma/client.js';
 
 /** The business profile, for its members and the public booking page. */
@@ -72,6 +75,27 @@ export class TenantsService {
       city: tenant.city,
       address: tenant.address,
       staff,
+    };
+  }
+
+  /**
+   * The business directory behind `GET /public`: active businesses by name,
+   * `{ items: [{ slug, name, city }], nextCursor }`. The cursor is the last
+   * item's id; an unknown cursor starts from the beginning.
+   */
+  async directory(query: ListPublicTenantsQuery) {
+    const after = query.cursor
+      ? await this.tenants.findById(query.cursor)
+      : null;
+    const rows = await this.tenants.listPublic({
+      q: query.q,
+      after: after ? { name: after.name, id: after.id } : undefined,
+      take: query.limit + 1,
+    });
+    const page = rows.slice(0, query.limit);
+    return {
+      items: page.map(({ slug, name, city }) => ({ slug, name, city })),
+      nextCursor: rows.length > query.limit ? (page.at(-1)?.id ?? null) : null,
     };
   }
 
