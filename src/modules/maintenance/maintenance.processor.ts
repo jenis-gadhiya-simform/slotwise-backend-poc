@@ -3,6 +3,7 @@ import { Logger } from '@nestjs/common';
 import { type Job, UnrecoverableError } from 'bullmq';
 import { RequestContext } from '../../shared/context/request-context.js';
 import { UnverifiedAccountsCleanupService } from '../auth/unverified-accounts-cleanup.service.js';
+import { ExpiredHoldsService } from '../bookings/expired-holds.service.js';
 import { MAINTENANCE_QUEUE, MaintenanceJob } from './maintenance.constants.js';
 
 /**
@@ -16,7 +17,10 @@ import { MAINTENANCE_QUEUE, MaintenanceJob } from './maintenance.constants.js';
 export class MaintenanceProcessor extends WorkerHost {
   private readonly logger = new Logger(MaintenanceProcessor.name);
 
-  constructor(private readonly cleanup: UnverifiedAccountsCleanupService) {
+  constructor(
+    private readonly cleanup: UnverifiedAccountsCleanupService,
+    private readonly holds: ExpiredHoldsService,
+  ) {
     super();
   }
 
@@ -32,6 +36,8 @@ export class MaintenanceProcessor extends WorkerHost {
         switch (job.name) {
           case MaintenanceJob.PURGE_UNVERIFIED_CUSTOMERS:
             return this.cleanup.purge();
+          case MaintenanceJob.EXPIRE_HOLDS:
+            return this.holds.sweep();
           default:
             throw new UnrecoverableError(
               `Unknown maintenance job "${job.name}"`,

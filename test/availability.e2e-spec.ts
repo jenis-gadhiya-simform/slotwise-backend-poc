@@ -30,7 +30,6 @@ describe('Availability (e2e)', () => {
   const http = () => request(app.getHttpServer());
 
   const UNKNOWN_ID = '01937a1e-0000-7000-8000-000000000000';
-  const CUSTOMER_ID = '01937a1e-0000-7000-8000-0000000000cc';
 
   beforeAll(async () => {
     process.env.QUEUE_PREFIX = `e2e-availability-${process.pid}`;
@@ -48,6 +47,7 @@ describe('Availability (e2e)', () => {
     serviceId: string;
     maya: string;
     ravi: string;
+    customerId: string;
   }
 
   /** A business with a 45 + 15 min service offered by Maya and Ravi. */
@@ -82,7 +82,17 @@ describe('Availability (e2e)', () => {
         serviceId: service.id,
       })),
     });
-    return { tenantId, serviceId: service.id, maya: maya.id, ravi: ravi.id };
+    const customer = await admin.customer.create({
+      data: { tenantId, name: 'Priya' },
+      select: { id: true },
+    });
+    return {
+      tenantId,
+      serviceId: service.id,
+      maya: maya.id,
+      ravi: ravi.id,
+      customerId: customer.id,
+    };
   }
 
   async function clearSchedules(tenantId: string) {
@@ -119,7 +129,7 @@ describe('Availability (e2e)', () => {
         tenantId: biz.tenantId,
         staffId,
         serviceId: biz.serviceId,
-        customerId: CUSTOMER_ID,
+        customerId: biz.customerId,
         startAt,
         endAt,
         status,
@@ -545,6 +555,10 @@ describe('Availability (e2e)', () => {
    */
   describe('SQL matches the TypeScript reference', () => {
     const SCHEDULES = 500;
+    const OCCUPYING = new Set<BookingStatus>([
+      BookingStatus.HELD,
+      BookingStatus.CONFIRMED,
+    ]);
 
     function mulberry32(seed: number) {
       let a = seed >>> 0;
@@ -653,16 +667,37 @@ describe('Availability (e2e)', () => {
                 BookingStatus.EXPIRED,
                 BookingStatus.COMPLETED,
               ]);
-              bookings.push({
-                staffId,
-                startAt: r.start,
-                endAt: r.end,
-                status,
-                holdExpiresAt:
-                  status === BookingStatus.HELD
-                    ? addMinutes(now, int(-30, 30))
-                    : null,
-              });
+              const holdExpiresAt =
+                status === BookingStatus.HELD
+                  ? addMinutes(now, int(-30, 30))
+                  : null;
+              // booking_no_overlap (F07): HELD/CONFIRMED rows of one
+              // calendar never overlap, expired or not. A clash becomes a
+              // cancellation (same random sequence either way).
+              const clashes = bookings.some(
+                (b) =>
+                  b.staffId === staffId &&
+                  OCCUPYING.has(b.status) &&
+                  b.startAt < r.end &&
+                  r.start < b.endAt,
+              );
+              bookings.push(
+                OCCUPYING.has(status) && clashes
+                  ? {
+                      staffId,
+                      startAt: r.start,
+                      endAt: r.end,
+                      status: BookingStatus.CANCELLED,
+                      holdExpiresAt: null,
+                    }
+                  : {
+                      staffId,
+                      startAt: r.start,
+                      endAt: r.end,
+                      status,
+                      holdExpiresAt,
+                    },
+              );
             }
             await hours(biz.tenantId, staffId, workingHours);
             if (timeOff.length > 0) {
@@ -684,7 +719,7 @@ describe('Availability (e2e)', () => {
               data: bookings.map((b) => ({
                 tenantId: biz.tenantId,
                 serviceId: biz.serviceId,
-                customerId: CUSTOMER_ID,
+                customerId: biz.customerId,
                 priceMinor: 50_000,
                 depositMinor: 0,
                 source: BookingSource.ONLINE,

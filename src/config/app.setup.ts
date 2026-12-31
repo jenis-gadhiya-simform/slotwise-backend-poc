@@ -17,9 +17,11 @@ function corsOptions() {
       'Content-Type',
       'X-Tenant-Id',
       'X-Request-Id',
+      // Booking creation (F07) is retried safely with one key per attempt.
+      'Idempotency-Key',
     ],
     // Readable by the web app's scripts, e.g. to show the id with an error.
-    exposedHeaders: ['X-Request-Id', 'Retry-After'],
+    exposedHeaders: ['X-Request-Id', 'Retry-After', 'Idempotent-Replayed'],
     // Browsers cache the preflight answer this long (seconds).
     maxAge: 600,
   };

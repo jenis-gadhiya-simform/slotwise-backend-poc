@@ -15,6 +15,8 @@ export const tenantSelect = {
   slotStepMin: true,
   minNoticeMin: true,
   maxHorizonDays: true,
+  cancellationWindowHours: true,
+  staffEditPastHours: true,
   createdAt: true,
 } as const;
 
@@ -58,6 +60,17 @@ export class TenantsRepository {
     return this.prisma.tenant.findUnique({
       where: { slug },
       select: tenantSelect,
+    });
+  }
+
+  /** Slug and name of several businesses (customer booking lists, F07). */
+  async findNames(
+    ids: string[],
+  ): Promise<{ id: string; slug: string; name: string }[]> {
+    if (ids.length === 0) return [];
+    return this.prisma.tenant.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, slug: true, name: true },
     });
   }
 

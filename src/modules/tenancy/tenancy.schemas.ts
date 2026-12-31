@@ -67,6 +67,10 @@ export const updateTenantSchema = z
     minNoticeMin: z.number().int().min(0).max(10_080).optional(),
     /** Availability (F06): latest bookable start, days from now. */
     maxHorizonDays: z.number().int().min(1).max(365).optional(),
+    /** Bookings (F07, A4): customers cancel/reschedule until this many hours before the start. */
+    cancellationWindowHours: z.number().int().min(0).max(168).optional(),
+    /** Bookings (F07, A5): Staff/Receptionists can't change bookings that ended longer ago. */
+    staffEditPastHours: z.number().int().min(0).max(720).optional(),
   })
   .strict()
   .refine((body) => Object.keys(body).length > 0, 'Nothing to update');

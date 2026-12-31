@@ -1,7 +1,9 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import {
+  isDeadlock,
   isExclusionViolation,
   isPrismaError,
+  isRetryableConflict,
   isSerializationFailure,
   PrismaErrorCode,
   postgresErrorCode,
@@ -50,6 +52,19 @@ describe('prisma-errors', () => {
       driverAdapterError: driverAdapterError('40001'),
     });
     expect(isSerializationFailure(error)).toBe(true);
+  });
+
+  it('recognises a deadlock (40P01) and retryable conflicts', () => {
+    const deadlock = knownError('P2010', {
+      driverAdapterError: driverAdapterError('40P01'),
+    });
+    expect(isDeadlock(deadlock)).toBe(true);
+    expect(isRetryableConflict(deadlock)).toBe(true);
+    expect(isRetryableConflict(driverAdapterError('40001'))).toBe(true);
+    expect(
+      isRetryableConflict(knownError(PrismaErrorCode.TransactionConflict)),
+    ).toBe(true);
+    expect(isRetryableConflict(driverAdapterError('23P01'))).toBe(false);
   });
 
   it('accepts an unwrapped driver adapter error', () => {

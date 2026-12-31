@@ -14,7 +14,7 @@ interface TxOptions {
  * Runs tenant-scoped work under PostgreSQL row-level security (F01).
  *
  * Each call opens a transaction and sets `app.tenant_id` (and/or
- * `app.user_id`) with `set_config(…, true)`: local to that transaction, so a
+ * `app.user_id`, `app.account_id`) with `set_config(…, true)`: local to that transaction, so a
  * pooled connection never carries one request's tenant into the next. Every
  * query on a tenant table inside `fn` sees only that tenant's rows, even if
  * a `where` forgets `tenantId`. Outside these calls, tenant tables return
@@ -58,6 +58,21 @@ export class TenantPrismaService {
   runAsUser<T>(userId: string, fn: (tx: TenantTx) => Promise<T>): Promise<T> {
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT set_config('app.user_id', ${userId}, true)`;
+      return fn(tx);
+    });
+  }
+
+  /**
+   * `fn` sees the customer account's own bookings across businesses (policy
+   * `own_bookings`, F07), and no other tenant data. Writes to a booking go
+   * through `run()` with its tenant.
+   */
+  runAsCustomer<T>(
+    accountId: string,
+    fn: (tx: TenantTx) => Promise<T>,
+  ): Promise<T> {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT set_config('app.account_id', ${accountId}, true)`;
       return fn(tx);
     });
   }

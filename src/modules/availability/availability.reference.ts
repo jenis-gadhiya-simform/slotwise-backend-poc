@@ -38,6 +38,7 @@ import type { Slot } from './availability.types.js';
  * 5. Sorted by start, then staff id.
  */
 export interface ReferenceBooking {
+  id?: string;
   staffId: string;
   startAt: Date;
   endAt: Date;
@@ -57,6 +58,8 @@ export interface ReferenceInput {
   staff: { id: string; workingHours: WeeklyWindow[]; timeOff: TimeRange[] }[];
   holidays: TimeRange[];
   bookings: ReferenceBooking[];
+  /** Same as `AvailabilityQuery.ignoreBookingId`. */
+  ignoreBookingId?: string;
 }
 
 export function referenceAvailability(input: ReferenceInput): Slot[] {
@@ -73,7 +76,13 @@ export function referenceAvailability(input: ReferenceInput): Slot[] {
       ...input.holidays,
       ...staff.timeOff,
       ...input.bookings
-        .filter((b) => b.staffId === staff.id && occupiesTime(b, input.now))
+        .filter(
+          (b) =>
+            b.staffId === staff.id &&
+            (input.ignoreBookingId === undefined ||
+              b.id !== input.ignoreBookingId) &&
+            occupiesTime(b, input.now),
+        )
         .map((b) => ({ start: b.startAt, end: b.endAt })),
     ].filter((r) => overlaps(r, window));
     const free = subtractRanges(work, mergeRanges(busy));

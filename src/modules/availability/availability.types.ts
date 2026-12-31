@@ -19,6 +19,8 @@ export interface AvailabilityQuery {
   slotStepMin: number;
   minNoticeMin: number;
   maxHorizonDays: number;
+  /** A booking whose own time doesn't count as busy: the one being rescheduled (F07). */
+  ignoreBookingId?: string;
 }
 
 /** Longest search window: 31 days. */

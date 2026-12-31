@@ -47,7 +47,8 @@ export function slotStartBounds(
  *   when they meet the window, merged per calendar with `range_agg`.
  * - `busy`: holidays + time off + bookings that occupy time (CONFIRMED, or
  *   HELD with `hold_expires_at > now`), as one `tstzmultirange` per calendar.
- *   Booking `end_at` already includes the buffer.
+ *   Booking `end_at` already includes the buffer. `ignoreBookingId` leaves
+ *   out the booking being rescheduled (F07).
  * - slots: `generate_series` from the start of each merged working range in
  *   `slotStepMin` steps; keep `s` in `[earliest, latest)` whose `[s, s +
  *   need)` lies in `work - busy`.
@@ -77,6 +78,9 @@ export function availabilitySql(query: AvailabilityQuery): Prisma.Sql | null {
   const win = Prisma.sql`tstzrange(${lo}::timestamptz, ${windowEnd}::timestamptz, '[)')`;
   const staffFilter = staffId
     ? Prisma.sql`AND st.id = ${staffId}::uuid`
+    : Prisma.empty;
+  const ignoreBooking = query.ignoreBookingId
+    ? Prisma.sql`AND b.id <> ${query.ignoreBookingId}::uuid`
     : Prisma.empty;
 
   return Prisma.sql`
@@ -127,6 +131,7 @@ export function availabilitySql(query: AvailabilityQuery): Prisma.Sql | null {
           AND b.status IN (${OCCUPYING})
           AND b.start_at < ${windowEnd}::timestamptz AND b.end_at > ${lo}::timestamptz
           AND (b.status = ${CONFIRMED} OR b.hold_expires_at > ${now}::timestamptz)
+          ${ignoreBooking}
       ) x
       GROUP BY cal.staff_id
     )

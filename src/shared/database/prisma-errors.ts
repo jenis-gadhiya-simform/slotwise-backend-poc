@@ -27,6 +27,12 @@ export const PostgresErrorCode = {
   ExclusionViolation: '23P01',
   /** `SERIALIZABLE` transaction could not be serialized: retry it. */
   SerializationFailure: '40001',
+  /**
+   * Two transactions waited on each other; Postgres aborted one. Concurrent
+   * inserts into one exclusion constraint can do this (each waits for the
+   * other's uncommitted conflicting row): retry it.
+   */
+  DeadlockDetected: '40P01',
 } as const;
 
 export function isPrismaError(
@@ -78,4 +84,21 @@ export function isExclusionViolation(error: unknown): boolean {
 /** A `SERIALIZABLE` transaction lost a conflict (`40001`): safe to retry. */
 export function isSerializationFailure(error: unknown): boolean {
   return postgresErrorCode(error) === PostgresErrorCode.SerializationFailure;
+}
+
+/** Postgres broke a deadlock by aborting this transaction (`40P01`): safe to retry. */
+export function isDeadlock(error: unknown): boolean {
+  return postgresErrorCode(error) === PostgresErrorCode.DeadlockDetected;
+}
+
+/**
+ * The transaction lost a concurrency conflict and can simply run again:
+ * serialization failure, deadlock, or Prisma's `P2034` for either.
+ */
+export function isRetryableConflict(error: unknown): boolean {
+  return (
+    isSerializationFailure(error) ||
+    isDeadlock(error) ||
+    isPrismaError(error, PrismaErrorCode.TransactionConflict)
+  );
 }

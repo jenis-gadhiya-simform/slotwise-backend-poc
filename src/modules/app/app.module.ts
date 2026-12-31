@@ -5,6 +5,7 @@ import { AppService } from './app.service.js';
 import { ObserveModule } from '../../config/observe.js';
 import { ApiExceptionFilter } from '../../shared/errors/api-exception.filter.js';
 import { DatabaseModule } from '../../shared/database/database.module.js';
+import { SharedIdempotencyModule } from '../../shared/idempotency/idempotency.module.js';
 import { SharedMailModule } from '../../shared/mail/mail.module.js';
 import { SharedQueueModule } from '../../shared/queue/queue.module.js';
 import { SharedRedisModule } from '../../shared/redis/redis.module.js';
@@ -12,6 +13,8 @@ import { AuditModule } from '../audit/audit.module.js';
 import { AuthModule } from '../auth/auth.module.js';
 import { AuthzModule } from '../authorization/authorization.module.js';
 import { AvailabilityModule } from '../availability/availability.module.js';
+import { BookingsModule } from '../bookings/bookings.module.js';
+
 import { CatalogModule } from '../catalog/catalog.module.js';
 import { EmailModule } from '../email/email.module.js';
 import { HealthModule } from '../health/health.module.js';
@@ -36,6 +39,8 @@ import { env, isProduction } from '../../config/env.js';
     LoggingModule,
     DatabaseModule,
     SharedRedisModule,
+    // Idempotency-Key records in Redis (F07).
+    SharedIdempotencyModule,
     // After ObserveModule, so jobs still running at shutdown are reported.
     SharedQueueModule,
     SharedMailModule,
@@ -52,6 +57,8 @@ import { env, isProduction } from '../../config/env.js';
     TeamModule,
     CatalogModule,
     AvailabilityModule,
+    BookingsModule,
+
     MaintenanceModule,
   ],
   controllers: [AppController],

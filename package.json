@@ -33,7 +33,8 @@
     "perf:availability:seed": "tsx scripts/perf/availability-seed.ts",
     "perf:availability": "tsx scripts/perf/availability-explain.ts",
     "format:check": "prettier --check \"src/**/*.ts\" \"test/**/*.ts\" \"prisma/**/*.ts\" \"scripts/**/*.ts\" prisma.config.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "perf:concurrency": "tsx scripts/perf/concurrency.ts"
   },
   "dependencies": {
     "@date-fns/tz": "^1.5.0",
@@ -45,6 +46,7 @@
     "@nestjs/bullmq": "^12.0.2",
     "@nestjs/common": "^12.0.1",
     "@nestjs/core": "^12.0.1",
+    "@nestjs/idempotency": "^1.0.0",
     "@nestjs/mail": "^0.0.2",
     "@nestjs/observe": "^0.3.0",
     "@nestjs/platform-express": "^12.0.1",

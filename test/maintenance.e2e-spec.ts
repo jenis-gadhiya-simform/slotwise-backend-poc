@@ -135,7 +135,7 @@ describe('Maintenance jobs (e2e)', () => {
       return res.body.accessToken as string;
     }
 
-    it('lists the nightly schedule in IST with its next run', async () => {
+    it('lists the schedules in IST with their next run', async () => {
       const token = await adminToken();
 
       const res = await http()
@@ -149,6 +149,12 @@ describe('Maintenance jobs (e2e)', () => {
           pattern: '0 3 * * *',
           timezone: 'Asia/Kolkata',
           nextRunAt: expect.stringMatching(/T21:30:00\.000Z$/), // 03:00 IST
+        },
+        {
+          job: 'expire-holds',
+          pattern: '*/5 * * * *',
+          timezone: 'Asia/Kolkata',
+          nextRunAt: expect.stringMatching(/:[0-5][05]:00\.000Z$/),
         },
       ]);
       expect(new Date(res.body[0].nextRunAt).getTime()).toBeGreaterThan(

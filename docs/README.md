@@ -17,7 +17,7 @@
 | [F04](./features/F04-staff-and-membership.md)                  | Team members & staff                                                  | 1     | 1.10      | ✅ v1               |
 | [F05](./features/F05-catalog-and-schedules.md)                 | Services, hours, time off, holidays                                   | 1     | 1.12      | ✅ v1               |
 | [F06](./features/F06-availability-search.md)                   | Availability (free-slot search)                                       | 1     | 1.6, 1.12 | ✅ v1               |
-| [F07](./features/F07-bookings-and-concurrency.md)              | Bookings & concurrency                                                | 1     | 1.8       | Not started         |
+| [F07](./features/F07-bookings-and-concurrency.md)              | Bookings & concurrency                                                | 1     | 1.8       | ✅ v1               |
 | [F08](./features/F08-booking-history-and-customer-search.md)   | Booking history & customer search                                     | 2     | 1.11      | Not started         |
 | [F09](./features/F09-audit-log.md)                             | Audit log                                                             | 1–2   | 1.13      | 🚧 table            |
 | [F10](./features/F10-deposits-and-payments.md)                 | Deposits & payments                                                   | 3     | 2.5, 1.12 | Not started         |

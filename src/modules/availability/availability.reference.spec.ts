@@ -187,6 +187,33 @@ describe('referenceAvailability', () => {
     expect(slots).toEqual(['04:15', '04:30', '04:45']);
   });
 
+  it('ignoreBookingId frees the booking being rescheduled (F07), and only it', () => {
+    const bookings = [
+      {
+        id: 'b-mine',
+        staffId: MAYA,
+        startAt: t('2026-12-07T03:30:00Z'),
+        endAt: t('2026-12-07T04:15:00Z'),
+        status: BookingStatus.CONFIRMED,
+        holdExpiresAt: null,
+      },
+      {
+        id: 'b-other',
+        staffId: MAYA,
+        startAt: t('2026-12-07T04:45:00Z'),
+        endAt: t('2026-12-07T05:30:00Z'),
+        status: BookingStatus.CONFIRMED,
+        holdExpiresAt: null,
+      },
+    ];
+    expect(starts(input({ bookings }))).toEqual([]);
+    expect(starts(input({ bookings, ignoreBookingId: 'b-mine' }))).toEqual([
+      '03:30',
+      '03:45',
+      '04:00',
+    ]);
+  });
+
   it('applies minimum notice and the horizon', () => {
     expect(
       starts(input({ now: t('2026-12-07T03:00:00Z'), minNoticeMin: 60 })),

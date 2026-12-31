@@ -1,6 +1,7 @@
 import { type Job, UnrecoverableError } from 'bullmq';
 import { RequestContext } from '../../shared/context/request-context.js';
 import type { UnverifiedAccountsCleanupService } from '../auth/unverified-accounts-cleanup.service.js';
+import type { ExpiredHoldsService } from '../bookings/expired-holds.service.js';
 import { MaintenanceJob } from './maintenance.constants.js';
 import { MaintenanceProcessor } from './maintenance.processor.js';
 
@@ -18,10 +19,15 @@ describe('MaintenanceProcessor', () => {
       expect(RequestContext.requestId()).toBe('job-42');
       return Promise.resolve(result);
     });
-    const processor = new MaintenanceProcessor({
-      purge,
-    } as unknown as UnverifiedAccountsCleanupService);
-    return { processor, purge };
+    const sweep = vi.fn(() => {
+      expect(RequestContext.requestId()).toBe('job-42');
+      return Promise.resolve({ expired: 2 });
+    });
+    const processor = new MaintenanceProcessor(
+      { purge } as unknown as UnverifiedAccountsCleanupService,
+      { sweep } as unknown as ExpiredHoldsService,
+    );
+    return { processor, purge, sweep };
   }
 
   const job = (name: string) =>
@@ -34,6 +40,15 @@ describe('MaintenanceProcessor', () => {
       processor.process(job(MaintenanceJob.PURGE_UNVERIFIED_CUSTOMERS)),
     ).resolves.toEqual(result);
     expect(purge).toHaveBeenCalledOnce();
+  });
+
+  it('runs the hold sweep (F07)', async () => {
+    const { processor, sweep } = setup();
+
+    await expect(
+      processor.process(job(MaintenanceJob.EXPIRE_HOLDS)),
+    ).resolves.toEqual({ expired: 2 });
+    expect(sweep).toHaveBeenCalledOnce();
   });
 
   it('fails an unknown job without retries', async () => {

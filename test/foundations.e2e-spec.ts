@@ -82,6 +82,22 @@ describe('Platform foundations (e2e)', () => {
       );
     });
 
+    it('allows the Idempotency-Key header on booking requests (F07)', async () => {
+      const res = await request(app.getHttpServer())
+        .options('/public/some-business/bookings')
+        .set('Origin', webApp)
+        .set('Access-Control-Request-Method', 'POST')
+        .set(
+          'Access-Control-Request-Headers',
+          'authorization,content-type,idempotency-key',
+        )
+        .expect(204);
+
+      expect(res.headers['access-control-allow-headers']).toContain(
+        'Idempotency-Key',
+      );
+    });
+
     it('marks actual responses for the web app and exposes the request id', async () => {
       const res = await request(app.getHttpServer())
         .get('/health')

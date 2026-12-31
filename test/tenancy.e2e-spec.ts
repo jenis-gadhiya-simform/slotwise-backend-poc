@@ -98,6 +98,8 @@ describe('Tenancy & onboarding (e2e)', () => {
           slotStepMin: 15,
           minNoticeMin: 120,
           maxHorizonDays: 90,
+          cancellationWindowHours: 24,
+          staffEditPastHours: 24,
           createdAt: expect.stringMatching(/Z$/),
         },
         owner: {
@@ -477,6 +479,8 @@ describe('Tenancy & onboarding (e2e)', () => {
         { slotStepMin: 15.5 },
         { minNoticeMin: -1 },
         { maxHorizonDays: 366 },
+        { cancellationWindowHours: 169 },
+        { staffEditPastHours: -1 },
       ]) {
         await http()
           .patch('/tenants/current')

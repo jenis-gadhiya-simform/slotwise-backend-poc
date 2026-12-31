@@ -22,6 +22,7 @@ const { PERF_SLUG } = await import('./perf-constants.js');
 if (isProduction) throw new Error('Refusing to seed perf data in production');
 
 const STAFF = 50;
+const CUSTOMERS = 1_000;
 
 const client = new pg.Client({
   connectionString: env.DATABASE_URL,
@@ -42,6 +43,7 @@ try {
     const id = old.rows[0].id;
     for (const table of [
       'booking',
+      'customer',
       'time_off',
       'holiday',
       'working_hours',
@@ -111,13 +113,21 @@ try {
     [tenantId],
   );
 
+  const customers = await client.query<{ id: string }>(
+    `INSERT INTO customer (id, tenant_id, name, updated_at)
+     SELECT gen_random_uuid(), $1, 'Customer ' || n, now()
+     FROM generate_series(1, $2) AS n RETURNING id`,
+    [tenantId, CUSTOMERS],
+  );
+
   // Hourly appointments 03:30–12:30 UTC on Mon–Sat, from 400 days ago to
   // 90 days ahead (50 × ~421 days × 10 ≈ 210k bookings); the
   // status mix decides which occupy time. Each is 60 min (45 + 15 buffer), so a calendar never overlaps.
   await client.query(
     `INSERT INTO booking (id, tenant_id, staff_id, service_id, customer_id, start_at, end_at,
                           status, hold_expires_at, price_minor, deposit_minor, source, updated_at)
-     SELECT gen_random_uuid(), $1, s.id, $2, gen_random_uuid(), t, t + interval '60 minutes',
+     SELECT gen_random_uuid(), $1, s.id, $2,
+            ($3::uuid[])[1 + floor(random() * cardinality($3::uuid[]))::int], t, t + interval '60 minutes',
             st.status::booking_status,
             CASE WHEN st.status = 'HELD' THEN now() + (random() * 20 - 10) * interval '1 minute' END,
             50000, 0, 'ONLINE', now()
@@ -140,12 +150,12 @@ try {
      ) AS st
      WHERE s.tenant_id = $1
        AND extract(isodow FROM d) <= 6`,
-    [tenantId, service.id],
+    [tenantId, service.id, customers.rows.map((c) => c.id)],
   );
 
   await client.query('COMMIT');
   await client.query(
-    'ANALYZE booking, time_off, holiday, working_hours, staff, staff_service, service',
+    'ANALYZE booking, customer, time_off, holiday, working_hours, staff, staff_service, service',
   );
 
   const counts = await client.query<{ total: string; occupying: string }>(

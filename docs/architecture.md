@@ -37,12 +37,13 @@ backend/
 │   │   ├── database/
 │   │   │   ├── database.module.ts  # DatabaseModule (@Global)
 │   │   │   ├── prisma.service.ts   # PrismaService (role slotwise_app) + AdminPrismaService (slotwise_admin, BYPASSRLS): pg pools, TimeZone=UTC
-│   │   │   ├── tenant-prisma.service.ts # TenantPrismaService: transactions with app.tenant_id / app.user_id set (RLS)
+│   │   │   ├── tenant-prisma.service.ts # TenantPrismaService: transactions with app.tenant_id / app.user_id / app.account_id set (RLS)
 │   │   │   ├── database.health.ts  # SELECT 1 check for /ready
-│   │   │   └── prisma-errors.ts    # isPrismaError(), isExclusionViolation(), isSerializationFailure()
+│   │   │   └── prisma-errors.ts    # isPrismaError(), isExclusionViolation(), isSerializationFailure(), isDeadlock(), isRetryableConflict()
 │   │   ├── errors/
 │   │   │   ├── domain-error.ts         # DomainError(status, code, message) + ErrorCode
 │   │   │   └── api-exception.filter.ts # global filter: the error envelope
+│   │   ├── idempotency/         # SharedIdempotencyModule: @nestjs/idempotency + RedisIdempotencyStore (Lua compare-and-set)
 │   │   ├── money/money.ts       # Paise, paiseSchema, formatInr()
 │   │   ├── security/password-policy.ts # passwordSchema (F02 policy)
 │   │   ├── security/one-time-token.ts  # generateOneTimeToken(): 32 random bytes + the SHA-256 stored in its place
@@ -71,7 +72,7 @@ backend/
 │       │   └── logger.module.ts # LoggingModule (nestjs-pino)
 │       ├── rate-limit/          # RateLimitModule: global ThrottlerGuard, Redis storage
 │       ├── authorization/       # AuthzModule (F03): @nestjs/authorization, SubjectResolver, @Roles / @UsePolicy, coverage check
-│       │   └── policies/        # MemberPolicy, StaffPolicy, TenantPolicy, SchedulePolicy (pure rules → Decision)
+│       │   └── policies/        # MemberPolicy, StaffPolicy, TenantPolicy, SchedulePolicy, BookingPolicy (pure rules → Decision)
 │       ├── tenancy/             # TenancyModule (F01): /admin/tenants, /tenants/current, /public (directory), /public/:slug, TenantResolver
 │       │   └── repositories/    # tenants, memberships, staff (exported for tenant features)
 │       ├── team/                # TeamModule (F04): /members (add, list, change role/bookable, remove, resend setup), /staff, ownership transfer (F03)
@@ -79,6 +80,8 @@ backend/
 │       │   └── repositories/    # services (+ staff_service), working hours, time off, holidays (exported for F06)
 │       ├── availability/        # AvailabilityModule (F06): GET /public/:slug/{availability,services}; one PostgreSQL range/multirange query; availability.reference.ts (TS twin for tests)
 │       │   └── repositories/    # AvailabilityRepository + availabilitySql() (also used by scripts/perf/)
+│       ├── bookings/            # BookingsModule (F07): POST /public/:slug/bookings, /me/bookings, /bookings (calendar + changes); ExpiredHoldsService
+│       │   └── repositories/    # bookings (insertIfFree: INSERT … ON CONFLICT DO NOTHING), customers (per-business Customer rows)
 │       ├── maintenance/         # MaintenanceModule (F15): "maintenance" queue, nightly schedules (BullMQ job schedulers), worker, /admin/maintenance
 │       └── <feature>/
 │           ├── <feature>.module.ts
@@ -90,7 +93,7 @@ backend/
 │   └── *.e2e-spec.ts            # End-to-end tests against the full AppModule
 ├── .github/workflows/ci.yml     # CI: format, lint, typecheck, unit, migrations, seed, e2e, build
 ├── docs/                        # Project documentation (this file); docs/perf/ for measured plans and latency
-├── scripts/perf/                # Perf datasets + measurements (npm run perf:availability:seed / perf:availability)
+├── scripts/perf/                # Perf datasets + measurements (perf:availability:seed / perf:availability / perf:concurrency)
 ├── prisma/
 │   ├── schema.prisma            # Data model
 │   ├── migrations/              # SQL migrations (committed)
@@ -307,6 +310,10 @@ The web app (`APP_URL`) runs on another origin than the API (another port in dev
 - **Startup:** if Redis can't be reached after 5 attempts, the app exits with `Redis unreachable at …` instead of hanging.
 - **Runtime:** after the first connection it reconnects forever with backoff (up to 5s). Commands fail immediately while disconnected (`disableOfflineQueue`) rather than queueing and stalling requests.
 
+### Idempotency keys
+
+`SharedIdempotencyModule` (`src/shared/idempotency/`, global) registers `@nestjs/idempotency` with `RedisIdempotencyStore`: one hash per key (`idem:<scope>:<key>…`), every operation a Lua script, so locks and stored responses are shared across instances. Mark a handler `@Idempotent({ required: true })` (or `@Idempotent()` for an optional key): the client sends `Idempotency-Key`; a retry with the same key and body gets the stored response with `Idempotent-Replayed: true`, a concurrent duplicate 409 `IDEMPOTENCY_KEY_IN_USE`, the same key with a different body 422, no key (when required) 400. Keys are scoped per signed-in account (`staff-<id>` / `customer-<id>`); responses below 500 are kept 24 h. The store passes the package's contract suite (`test/idempotency-store.e2e-spec.ts`).
+
 ### Background jobs (BullMQ)
 
 `SharedQueueModule` (`src/shared/queue/`) configures `@nestjs/bullmq` once for the whole app: the Redis connection (`REDIS_URL`, through ioredis), a key prefix (`QUEUE_PREFIX`), and default job options:
@@ -418,14 +425,15 @@ Many businesses share one database. Every business-owned table has `tenant_id uu
 | `slotwise_app`   | the app (`PrismaService`)                                    | applies                | `-c role=slotwise_app` on every connection (`DATABASE_APP_ROLE`) |
 | `slotwise_admin` | `/admin/*` and cross-tenant jobs only (`AdminPrismaService`) | bypassed (`BYPASSRLS`) | `-c role=slotwise_admin` (`DATABASE_ADMIN_ROLE`), pool of 3      |
 
-- `TenantPrismaService.run(tenantId, (tx) => …)` opens a transaction and runs `set_config('app.tenant_id', tenantId, true)` (transaction-local, so pooled connections never leak a tenant). `runInCurrent()` takes the tenant from `RequestContext`; `runAsUser(userId)` sets `app.user_id` to list a user's own memberships (policy `own_memberships`). Outside these, the app role sees **zero** tenant rows.
+- `TenantPrismaService.run(tenantId, (tx) => …)` opens a transaction and runs `set_config('app.tenant_id', tenantId, true)` (transaction-local, so pooled connections never leak a tenant). `runInCurrent()` takes the tenant from `RequestContext`; `runAsUser(userId)` sets `app.user_id` to list a user's own memberships (policy `own_memberships`); `runAsCustomer(accountId)` sets `app.account_id` so a customer reads their own bookings across businesses (policy `own_bookings`, F07). Outside these, the app role sees **zero** tenant rows.
 - **`TenantResolver`** (on `@TenantScoped()` routes, called by F03's `SubjectResolver`) resolves the business for staff requests: `X-Tenant-Id` picks one of the user's active memberships (or the only one), suspended → 403 `TENANT_SUSPENDED`, not a member → 403 `NOT_A_MEMBER`, several and no header → 400 `TENANT_REQUIRED`; the membership becomes the subject (`tenantId`, `role`, `staffId`) and `RequestContext.setActor({ tenantId, role })`.
 - Public pages take the business from the path (`/public/:slug`); a suspended business is a 404 there. `GET /public` is the business directory customers browse: ACTIVE businesses by name (`slug`, `name`, `city` only), `?q=` matches name or city case-insensitively, keyset-paginated on `(name, id)` with `nextCursor` = the last id. It reads only the `tenant` table (no RLS), so no cross-tenant access is needed.
 - **Team (F04).** `membership` is a login's role in one business; `staff` is a bookable calendar, linked by `membership.staff_id` (STAFF always have one; other roles when `bookable`). Calendars are never deleted: removing a member or pausing a calendar sets `staff.active = false`. Who may add/change/remove whom is `MemberPolicy` (F03 rule A8: Owner/Manager only, and `rank(actor) > rank(target)`); anything that would add, change or remove an OWNER is 422 `OWNERSHIP_TRANSFER_REQUIRED`. Invitation emails are capped per business by `MemberInviteLimiter` (`MEMBER_INVITE_LIMIT`/hour, Redis).
 - **Catalog & schedules (F05).** `service` (price/deposit in paise, `0 ≤ deposit ≤ price`; never deleted, `DELETE` deactivates), `staff_service` (which calendars offer what), `working_hours` (UTC weekday + `time` + `duration_min`, optional `valid_from`/`valid_to`; `PUT` replaces the week under a `FOR UPDATE` lock on the calendar and refuses rows that share a minute of the week, wrapping Sunday → Monday: 422 `WORKING_HOURS_OVERLAP`), `time_off` (exact UTC range ≤ 90 days) and `holiday` (business-wide UTC range ≤ 366 days). Bad ranges are 422 `INVALID_TIME_RANGE`. CHECK constraints in the migration back the API rules.
 - **Availability (F06).** `GET /public/:slug/availability?serviceId&from&to[&staffId]` (public, UTC instants, ≤ 31 days, 422 `INVALID_TIME_RANGE`) returns `{ items: [{ startsAt, staffId }] }` sorted by start then calendar. Free time = working hours − holidays − time off − bookings that occupy time (CONFIRMED, or HELD with `hold_expires_at > now()`; `booking.end_at` already includes the buffer), computed in **one SQL query** with `tstzrange` / `range_agg` / `tstzmultirange` (`availabilitySql()`). Slots step by the tenant's `slot_step_min` from the start of each merged working-hours range and respect `min_notice_min` / `max_horizon_days` (tenant columns, `PATCH /tenants/current`). `availability.reference.ts` is the pure-TS twin; an e2e property test compares both on 500 random schedules. Unknown/suspended business, unknown/inactive service, or a calendar that doesn't offer it → 404. `GET /public/:slug/services` lists what the booking page offers: active services with at least one active calendar, and their `staffIds`.
 - **RLS and indexes: only leakproof operators become index conditions.** Under row-level security PostgreSQL won't evaluate a non-leakproof operator (range `&&`, most functions) before the tenant policy, so such predicates are filters, not index conditions. `uuid =` and `timestamptz < / >` are leakproof: write window overlap as `start < $end AND end > $start` and index the scalar columns (GiST via `btree_gist` when combining equality + two bounds, e.g. `booking_busy_idx`, `time_off_staff_range_idx`). Check plans **as the app role** with `app.tenant_id` set, not as a superuser. See `docs/perf/availability-explain.md`.
-- **`booking`** (created by F06, flows in F07): `[start_at, end_at)` UTC, `status` (`BookingStatus`), `hold_expires_at` required when HELD, `source` (`BookingSource`); `customer_id` has no FK until the Customer model lands.
+- **`booking`** (created by F06, flows in F07): `[start_at, end_at)` UTC, `status` (`BookingStatus`), `hold_expires_at` required when HELD, `source` (`BookingSource`), `customer_id` → `customer`, `customer_account_id` (copied from the customer, read by `own_bookings`), `deposit_waived`, `version` (optimistic locking). **`customer`** (F07, F08 shape): a business's record of one person, unique per `(tenant_id, customer_account_id)`, walk-ins without an account.
+- **Bookings & concurrency (F07).** No double bookings is the database's job: `booking_no_overlap` `EXCLUDE USING gist (staff_id WITH =, tstzrange(start_at, end_at, '[)') WITH &&) WHERE status IN ('HELD','CONFIRMED')`. Inserts are `INSERT … ON CONFLICT DO NOTHING` (`BookingsRepository.insertIfFree`; no row = 409 `SLOT_TAKEN`) because plain concurrent inserts into an exclusion constraint can deadlock each other (see `docs/perf/concurrency.md`); a reschedule is one `UPDATE … WHERE version = $v` (0 rows → 409 `STALE_BOOKING`, 23P01 → `SLOT_TAKEN`), and deadlocks/serialization failures retry the whole transaction (3 attempts). Before writing, the transaction checks the time with the availability query itself (409 `SLOT_UNAVAILABLE`: off-grid, outside hours/notice/horizon, busy) and marks overlapping lapsed holds EXPIRED (the constraint can't read the clock). Customers book on the tenant's grid/notice/horizon; members at any whole minute in working hours, from now to a year ahead (`STAFF_BOOKING_RULES`). HELD lasts `HOLD_MINUTES` (10) when the service has a deposit, else CONFIRMED; price and deposit are snapshotted. Views show a lapsed hold as EXPIRED; the `expire-holds` maintenance job rewrites them every 5 minutes. `POST /public/:slug/bookings` needs `Idempotency-Key` (`@nestjs/idempotency`, records in Redis via `RedisIdempotencyStore`, scoped per account). Rules A1–A5 are `BookingPolicy`; tenant `cancellation_window_hours` / `staff_edit_past_hours` feed A4/A5.
 - The `tenant` table itself has no `tenant_id` and no RLS (it is the public profile); `audit_log` is RLS'd and append-only for the app role (`INSERT`, `SELECT`).
 - **A new tenant table** needs, in its migration: `ALTER TABLE … ENABLE ROW LEVEL SECURITY` and `CREATE POLICY tenant_isolation ON … USING (tenant_id = app_current_tenant_id()) WITH CHECK (tenant_id = app_current_tenant_id())`. Grants come from default privileges.
 - In production the login user in `DATABASE_URL` must be a member of both roles (the migration grants them to the migrating user); creating `slotwise_admin` with `BYPASSRLS` needs a superuser once.
@@ -551,20 +559,21 @@ To add a variable: add it to `envSchema` (with `.default()` or `.optional()`), t
 
 ## Build and run
 
-| Command                           | What it does                                                                                  |
-| --------------------------------- | --------------------------------------------------------------------------------------------- |
-| `docker compose up -d`            | Start local PostgreSQL (port 5433), Redis and Mailpit (required to run the app and e2e tests) |
-| `npm run db:migrate`              | Apply migrations to the dev database (first run, and after pulling schema changes)            |
-| `npm run db:seed`                 | Create the platform admin from `PLATFORM_ADMIN_*` (`-- --reset-password` to re-hash)          |
-| `npm run start:dev`               | Watch mode, loads `.env`                                                                      |
-| `npm run build`                   | `nest build` → compiles `src/` to `dist/` using `tsconfig.build.json` (specs excluded)        |
-| `npm run start:prod`              | Runs the compiled `dist/main.js`                                                              |
-| `npm test`                        | Unit tests (`**/*.spec.ts`)                                                                   |
-| `npm run test:e2e`                | E2E tests (`**/*.e2e-spec.ts`) — boots the full `AppModule` against real Redis over HTTP      |
-| `npm run lint` / `npm run format` | oxlint / Prettier (`format:check` in CI)                                                      |
-| `npm run typecheck`               | `tsc --noEmit` over `src/`, `test/`, `prisma/` and `scripts/`                                 |
-| `npm run perf:availability:seed`  | Replace business `perf-salon` in the dev DB: 50 calendars, ~210k bookings (never production)  |
-| `npm run perf:availability`       | EXPLAIN before/after indexes + p50/p95 of the availability query (`-- --base-url` for HTTP)   |
+| Command                           | What it does                                                                                     |
+| --------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `docker compose up -d`            | Start local PostgreSQL (port 5433), Redis and Mailpit (required to run the app and e2e tests)    |
+| `npm run db:migrate`              | Apply migrations to the dev database (first run, and after pulling schema changes)               |
+| `npm run db:seed`                 | Create the platform admin from `PLATFORM_ADMIN_*` (`-- --reset-password` to re-hash)             |
+| `npm run start:dev`               | Watch mode, loads `.env`                                                                         |
+| `npm run build`                   | `nest build` → compiles `src/` to `dist/` using `tsconfig.build.json` (specs excluded)           |
+| `npm run start:prod`              | Runs the compiled `dist/main.js`                                                                 |
+| `npm test`                        | Unit tests (`**/*.spec.ts`)                                                                      |
+| `npm run test:e2e`                | E2E tests (`**/*.e2e-spec.ts`) — boots the full `AppModule` against real Redis over HTTP         |
+| `npm run lint` / `npm run format` | oxlint / Prettier (`format:check` in CI)                                                         |
+| `npm run typecheck`               | `tsc --noEmit` over `src/`, `test/`, `prisma/` and `scripts/`                                    |
+| `npm run perf:availability:seed`  | Replace business `perf-salon` in the dev DB: 50 calendars, ~210k bookings (never production)     |
+| `npm run perf:availability`       | EXPLAIN before/after indexes + p50/p95 of the availability query (`-- --base-url` for HTTP)      |
+| `npm run perf:concurrency`        | 50 parallel bookings of one slot: naive vs `FOR UPDATE` vs exclusion constraint (scratch schema) |
 
 ## Testing layers
 
